@@ -61,3 +61,8 @@
 
 - Translated 11 documents and verified that the existing link targets, command examples, and recorded hashes were preserved.
 - Reran the local Python suites. All 12 unit tests passed. Of 16 integration tests, eight passed and eight were skipped because their runtime dependencies were unavailable.
+
+## Five-level roadmap
+
+- Updated the README to describe the reference implementation goal and the objectives of Levels 1–5. The original plan and designs cover Levels 1–3. Levels 4 and 5 are planned.
+- Verified the README Python example and internal links. All 12 local unit tests passed.

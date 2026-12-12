@@ -1,8 +1,30 @@
-# SONiC CMIS Control YANG PoC
+# SONiC CMIS Control YANG
 
-Level 1 uses a single-process Python service and a mock CMIS module to verify page-level read and write permissions, control delegation, and return of control. Vendor Custom Page 0xB0 on Ethernet0 uses a fictional memory layout for this PoC. [Level 1 detailed design](docs/level1-design.md)
+This project aims to develop a reference implementation of [IETF Internet-Draft draft-hi-ccamp-cmis-control-yang-04](https://datatracker.ietf.org/doc/html/draft-hi-ccamp-cmis-control-yang-04) and evaluate whether its control model works in practice on SONiC. Development proceeds in five levels, from a mock transceiver to a reproducible reference implementation.
 
-## Automated tests
+The Common Management Interface Specification (CMIS) defines how a host manages a pluggable optical transceiver. A vendor can expose additional features through custom memory pages. The question this project tests is whether an external controller can use YANG to operate those features while SONiC manages access without having to interpret each vendor's registers. When delegation ends, SONiC must regain control and restore its settings.
+
+## Roadmap
+
+| Level | Objective | Status |
+|---|---|---|
+| 1 — Functional Prototype | Use a mock CMIS module to verify page-level read and write permissions, delegation to a controller, and restoration of host settings when control returns. | Verified with Python unit tests |
+| 2 — YANG PoC | Verify that an authenticated client can configure access through the draft's YANG model and call `cmis-read` and `cmis-write` over a management protocol. | Verified over NETCONF with the mock |
+| 3 — SONiC Integrated PoC | Verify that an external client can read a virtual transceiver through the SONiC Platform API while SONiC's transceiver daemon (`xcvrd`) continues to monitor it. | Verified in a read-only SONiC compatibility environment |
+| 4 — Full Control PoC | Demonstrate the full control cycle on a virtual transceiver with SONiC. Delegate a vendor page, coordinate host and controller writes, verify changes, then revoke access and restore host settings. Test recovery when restoration fails. | Planned |
+| 5 — Reference Implementation | Give other implementers a reproducible way to evaluate the draft. Map supported requirements to code and tests, provide example client exchanges, and document deviations and limitations so others can compare behavior. | Planned |
+
+## What works today
+
+**Level 3 is the latest verified milestone.** On Raspberry Pi 5, the project verified reads through the SONiC Platform API over NETCONF and RESTCONF. Concurrent reads and `xcvrd` monitoring were tested against the same virtual transceiver, including removal and reinsertion. Full SONiC-VS startup and lane-level datapath control remain unverified. [Test results](docs/test-results.md) · [Progress log](docs/progress.md)
+
+The Level 1 and 2 demos exercise writes and handover on a mock. The Level 3 SONiC backend rejects external writes and write delegation. Writes to physical transceivers are prohibited.
+
+## Try Level 1 locally
+
+Run these commands from the repository root. The demo uses a fictional vendor page (`0xB0`) on the mock interface `Ethernet0`. It requires Python 3.9 or later and no hardware. [Level 1 design](docs/level1-design.md)
+
+### Run the tests
 
 All unit tests run on Python 3.9 or later using only the standard library.
 
@@ -23,7 +45,9 @@ python3 -m pip install -e '.[test]'
 python3 -m pytest --cov=cmis_control --cov-report=term-missing
 ```
 
-## Python usage
+### Try the Python API
+
+The operator first attempts a write before delegation. The administrator then delegates the page, the operator writes and reads back two bytes, and the administrator revokes delegation. The final read checks that the host's original bytes have been restored.
 
 ```python
 from cmis_control import Actor, Policy, WriteStatus, create_mock_service
@@ -44,20 +68,7 @@ service.set_policy(admin, port, Policy())
 assert service.read(operator, port, page, 0, 0x80, 2) == b"\x00\x01"
 ```
 
-## Working repository
+## Run the integration demos
 
-The original workspace uses `.git-metadata` as its Git directory because the environment prevented creation of `.git`. Run Git commands from that workspace root as shown below. Standard Git commands work in a GitHub clone.
-
-```sh
-git --git-dir=.git-metadata --work-tree=. status
-```
-
-See the verification environments and results in the [test results](docs/test-results.md) and the work status in the [progress log](docs/progress.md).
-
-## Level 2 standalone NETCONF path
-
-The [setup and run guide](integration/yang_server/README.md) covers schema extraction, the subscriber service, the isolated Docker environment, and the NETCONF client. Netopeer2 on Raspberry Pi 5 loaded the model and passed all five client scenarios over NETCONF. [Test results](docs/test-results.md)
-
-## Level 3 SONiC path
-
-Level 3 adds a read-only SONiC Platform API backend, a virtual SFP, and integration changes for VS and RESTCONF. See the [SONiC setup](integration/sonic/README.md) for Raspberry Pi reproduction commands and SONiC integration steps.
+- **Level 2 — NETCONF.** Run the five controller scenarios and three failure scenarios with Sysrepo and Netopeer2 in an isolated container. [Setup and commands](integration/yang_server/README.md) · [Level 2 design](docs/level2-design.md)
+- **Level 3 — SONiC.** Set up the virtual transceiver and run the Platform API, NETCONF, RESTCONF, and `xcvrd` coexistence checks. [Setup and commands](integration/sonic/README.md) · [Level 3 design](docs/level3-design.md)
