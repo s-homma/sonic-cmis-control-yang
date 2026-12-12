@@ -1,0 +1,11 @@
+.git-metadata/
+.venv/
+__pycache__/
+.pytest_cache/
+.coverage
+*.egg-info/
+build/
+dist/
+
+# Local archive of the original Japanese documentation
+/docs-ja/

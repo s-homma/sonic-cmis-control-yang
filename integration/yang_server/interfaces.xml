@@ -1,0 +1,9 @@
+<interfaces xmlns="urn:ietf:params:xml:ns:yang:ietf-interfaces"
+            xmlns:iana="urn:ietf:params:xml:ns:yang:iana-if-type">
+  <interface>
+    <name>Ethernet0</name><type>iana:ethernetCsmacd</type>
+  </interface>
+  <interface>
+    <name>Ethernet4</name><type>iana:ethernetCsmacd</type>
+  </interface>
+</interfaces>

@@ -1,0 +1,25 @@
+services:
+  netconf:
+    image: ${LEVEL2_SERVER_IMAGE:?Set an isolated Netopeer2 and Sysrepo image with bindings and demo SSH users}
+    entrypoint: ["/workspace/integration/yang_server/run.sh"]
+    environment:
+      YANG_DEPS: /yang-deps
+    volumes:
+      - .:/workspace:ro
+      - ${LEVEL2_YANG_DEPS:?Set the dependency schema directory}:/yang-deps:ro
+    networks: [demo]
+
+  client:
+    image: ${LEVEL2_CLIENT_IMAGE:?Set a Python image with ncclient}
+    profiles: [client]
+    entrypoint: ["python3", "/workspace/examples/netconf_demo.py"]
+    command: ["netconf", "--admin-key", "/client-ssh/cmis-admin", "--operator-key", "/client-ssh/cmis-operator"]
+    volumes:
+      - .:/workspace:ro
+      - ${LEVEL2_CLIENT_SSH:?Set the client directory with test SSH keys and known_hosts}:/client-ssh:ro
+      - ${LEVEL2_CLIENT_SSH:?Set the client directory with test SSH keys and known_hosts}/known_hosts:/root/.ssh/known_hosts:ro
+    networks: [demo]
+
+networks:
+  demo:
+    internal: true

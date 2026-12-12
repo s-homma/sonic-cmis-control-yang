@@ -1,0 +1,23 @@
+module cmis-control-poc-deviations {
+  yang-version 1.1;
+  namespace "urn:cmis-control-poc:deviations";
+  prefix poc;
+
+  import ietf-interfaces { prefix if; }
+  import ietf-cmis-control {
+    prefix cmis;
+    revision-date 2026-07-12;
+  }
+
+  description
+    "Identifies the unsupported direct datastore register access
+     in the CMIS Control YANG proof of concept.";
+
+  revision 2026-12-12 {
+    description "Initial deviation.";
+  }
+
+  deviation "/if:interfaces/if:interface/cmis:cmis-control/cmis:cmis-page" {
+    deviate not-supported;
+  }
+}

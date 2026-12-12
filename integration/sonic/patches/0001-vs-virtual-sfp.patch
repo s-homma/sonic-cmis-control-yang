@@ -1,0 +1,35 @@
+--- a/platform/vs/sonic-platform-modules-vs/sonic_platform/chassis.py
++++ b/platform/vs/sonic-platform-modules-vs/sonic_platform/chassis.py
+@@ -24,6 +24,32 @@
+         ChassisBase.__init__(self)
+         self.metadata_file = '/etc/sonic/vs_chassis_metadata.json'
+         self.metadata = self._read_metadata()
++        self._cmis_virtual = None
++        virtual_root = os.getenv("CMIS_VIRTUAL_ROOT")
++        if virtual_root:
++            from integration.sonic.virtual_platform import VirtualPlatform
++
++            self._cmis_virtual = VirtualPlatform(virtual_root, allow_host_write=True)
++
++    def get_sfp(self, index):
++        if self._cmis_virtual is not None:
++            return self._cmis_virtual.get_sfp(index)
++        return super().get_sfp(index)
++
++    def get_all_sfps(self):
++        if self._cmis_virtual is not None:
++            return list(self._cmis_virtual.sfps.values())
++        return super().get_all_sfps()
++
++    def get_num_sfps(self):
++        if self._cmis_virtual is not None:
++            return len(self._cmis_virtual.sfps)
++        return super().get_num_sfps()
++
++    def get_change_event(self, timeout=0):
++        if self._cmis_virtual is not None:
++            return self._cmis_virtual.get_change_event(timeout)
++        return super().get_change_event(timeout)
+ 
+     def _read_metadata(self):
+         metadata = {}

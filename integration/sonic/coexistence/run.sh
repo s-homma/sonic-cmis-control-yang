@@ -1,0 +1,76 @@
+#!/bin/sh
+# Execute inside a disposable container with no host ports or device mappings.
+set -eu
+cd /workspace
+: "${CMIS_PLATFORM_COMMON:?Mount pinned platform-common}"
+: "${CMIS_PY_COMMON:?Mount pinned sonic-py-common}"
+: "${CMIS_XCVRD:?Mount pinned sonic-xcvrd}"
+export CMIS_SONIC_PORT_MODEL="${CMIS_SONIC_PORT_MODEL:-/usr/share/cmis-sonic/sonic-port.yang}"
+python3 -c 'from swsscommon import swsscommon'
+export PYTHONPATH="/workspace/src:/workspace:/workspace/integration/sonic/coexistence:$CMIS_PLATFORM_COMMON:$CMIS_PY_COMMON:$CMIS_XCVRD"
+runtime=$(mktemp -d)
+export CMIS_VIRTUAL_ROOT="$runtime/eeprom"
+if [ "${1:-}" != "--skip_cmis_mgr" ]; then
+    export CMIS_REQUIRE_MANAGER_READY=1
+fi
+mkdir -p "$runtime/bin"
+cat > "$runtime/bin/sonic-db-cli" <<'CLI'
+#!/bin/sh
+set -eu
+test "$1" = STATE_DB
+shift
+exec redis-cli -s /run/redis/redis.sock -n 6 "$@"
+CLI
+chmod +x "$runtime/bin/sonic-db-cli"
+export PATH="$runtime/bin:$PATH"
+mkdir -p /run/redis/sonic-db /etc/sonic /host /usr/share/sonic/device/x86_64-kvm_x86_64-r0
+install -m 644 /usr/share/cmis-sonic/database_config.json /run/redis/sonic-db/database_config.json
+printf 'onie_platform=x86_64-kvm_x86_64-r0\n' > /host/machine.conf
+cat > /etc/sonic/sonic_version.yml <<'YAML'
+build_version: 202605-cmis-poc
+asic_type: vs
+YAML
+redis-server --save '' --appendonly no --protected-mode yes --bind 127.0.0.1 \
+    --unixsocket /run/redis/redis.sock --notify-keyspace-events AKE > "$runtime/redis.log" 2>&1 &
+redis=$!
+xcvrd=
+syslog=
+cleanup() {
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        tail -60 "$runtime/redis.log"
+        if [ -f "$runtime/xcvrd.log" ]; then tail -100 "$runtime/xcvrd.log"; fi
+        if [ -f "$runtime/syslog.log" ]; then tail -35 "$runtime/syslog.log"; fi
+    fi
+    if [ -n "$xcvrd" ]; then kill "$xcvrd" 2>/dev/null || true; fi
+    if [ -n "$syslog" ]; then kill "$syslog" 2>/dev/null || true; fi
+    kill "$redis" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+for attempt in $(seq 1 20); do
+    redis-cli -s /run/redis/redis.sock ping >/dev/null 2>&1 && break
+    kill -0 "$redis"
+    sleep 0.1
+done
+redis-cli -s /run/redis/redis.sock ping | grep -q PONG
+python3 -m integration.sonic.fixture "$CMIS_VIRTUAL_ROOT" init
+redis-cli -n 4 HSET 'DEVICE_METADATA|localhost' platform x86_64-kvm_x86_64-r0 hwsku Force10-S6000 asic_type vs >/dev/null
+redis-cli -n 4 HSET 'PORT|Ethernet0' index 1 alias Ethernet0 lanes 1,2,3,4 speed 100000 admin_status up >/dev/null
+redis-cli -n 4 HSET 'PORT|Ethernet4' index 2 alias Ethernet4 lanes 5,6,7,8 speed 100000 admin_status up >/dev/null
+redis-cli -n 4 SET CONFIG_DB_INITIALIZED 1 >/dev/null
+
+# Publish PORT initialization via the normal Redis key-space notification.
+python3 -u -c '
+import socket
+with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
+    receiver.bind("/dev/log")
+    while True:
+        print(receiver.recv(65536).decode(errors="replace").rstrip("\x00"))
+' > "$runtime/syslog.log" 2>&1 &
+syslog=$!
+for attempt in $(seq 1 20); do test -S /dev/log && break; kill -0 "$syslog"; sleep .1; done
+test -S /dev/log
+python3 -m integration.sonic.coexistence.port_schema --dom_update_interval 1 "$@" > "$runtime/xcvrd.log" 2>&1 &
+xcvrd=$!
+python3 -m integration.sonic.coexistence.observer "$xcvrd"

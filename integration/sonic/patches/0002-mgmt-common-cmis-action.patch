@@ -1,0 +1,12 @@
+--- a/translib/translib.go
++++ b/translib/translib.go
+@@ -496,6 +496,9 @@
+ }
+ 
+ func Action(req ActionRequest) (ActionResponse, error) {
++	if IsCmisPocAction(req.Path) {
++		return cmisPocAction(req)
++	}
+ 	var payload []byte
+ 	var resp ActionResponse
+ 	path := req.Path

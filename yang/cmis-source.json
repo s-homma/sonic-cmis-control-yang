@@ -1,0 +1,8 @@
+{
+  "url": "https://www.ietf.org/archive/id/draft-hi-ccamp-cmis-control-yang-04.txt",
+  "draft_sha256": "2189b92f8bfc1b269f48c4f52e0303f30fe892199d004547ad3b8614649b8235",
+  "modules": {
+    "ietf-cmis-control@2026-07-12.yang": "e5aff354d7d50c040e3f9caf3fdb180c4e0f5e22a9ff36eddc9e027c38382510",
+    "ietf-cmis-control-rpc@2026-07-12.yang": "0afa680a4f90e8a6b6512899dfac132f1bfef9d5c8408344d9f966a41315e761"
+  }
+}

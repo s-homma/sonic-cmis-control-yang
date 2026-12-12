@@ -1,0 +1,36 @@
+<nacm xmlns="urn:ietf:params:xml:ns:yang:ietf-netconf-acm"
+      xmlns:if="urn:ietf:params:xml:ns:yang:ietf-interfaces"
+      xmlns:cmis="urn:ietf:params:xml:ns:yang:ietf-cmis-control">
+  <enable-nacm>true</enable-nacm>
+  <read-default>permit</read-default>
+  <write-default>deny</write-default>
+  <exec-default>deny</exec-default>
+  <enable-external-groups>false</enable-external-groups>
+  <groups>
+    <group><name>cmis-admin</name><user-name>cmis-admin</user-name></group>
+    <group><name>cmis-operator</name><user-name>cmis-operator</user-name></group>
+  </groups>
+  <rule-list>
+    <name>cmis-administrator</name><group>cmis-admin</group>
+    <rule>
+      <name>policy-edit</name>
+      <path>/if:interfaces/if:interface/cmis:cmis-control</path>
+      <access-operations>create update delete</access-operations><action>permit</action>
+    </rule>
+  </rule-list>
+  <rule-list>
+    <name>cmis-operator-rpc</name><group>cmis-operator</group>
+    <rule>
+      <name>cmis-rpc</name><module-name>ietf-cmis-control-rpc</module-name>
+      <access-operations>exec</access-operations><action>permit</action>
+    </rule>
+  </rule-list>
+  <rule-list>
+    <name>demo-netconf-operations</name>
+    <group>cmis-admin</group><group>cmis-operator</group>
+    <rule><name>get</name><module-name>ietf-netconf</module-name><rpc-name>get</rpc-name><access-operations>exec</access-operations><action>permit</action></rule>
+    <rule><name>get-config</name><module-name>ietf-netconf</module-name><rpc-name>get-config</rpc-name><access-operations>exec</access-operations><action>permit</action></rule>
+    <rule><name>edit-config</name><module-name>ietf-netconf</module-name><rpc-name>edit-config</rpc-name><access-operations>exec</access-operations><action>permit</action></rule>
+    <rule><name>close-session</name><module-name>ietf-netconf</module-name><rpc-name>close-session</rpc-name><access-operations>exec</access-operations><action>permit</action></rule>
+  </rule-list>
+</nacm>
