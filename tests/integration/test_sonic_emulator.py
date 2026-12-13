@@ -191,6 +191,54 @@ class EmulatorServiceTests(unittest.TestCase):
     def read(self, bank):
         return self.service.read(self.operator, "Ethernet0", 0xB0, bank, 128, 2)
 
+    def test_netconf_register_edit_commit_abort_and_delete(self):
+        from test_level2_adapter import Session
+
+        from cmis_control import Policy
+        from integration.yang_server.adapter import Adapter, CONTAINER
+
+        adapter = Adapter(self.service)
+
+        def edit(value, *, user="cmis-operator", delegated=True, offset=128):
+            session = Session(("Ethernet0", [176] if delegated else []), user=user)
+            if value is not None:
+                session.tree["interfaces"]["interface"][0][CONTAINER]["cmis-page"] = [
+                    {"page-num": 176, "bank": bank,
+                     "value": [{"offset": offset, "size": 2, "value-data": value}]}
+                    for bank in (0, 1)
+                ]
+            return session
+
+        with self.assertRaisesRegex(CmisError, "FORBIDDEN"):
+            adapter.change(edit("AQc=", delegated=False), "change", 1, None)
+        self.service.set_policy(self.admin, "Ethernet0", Policy(write_pages={176}))
+        with self.assertRaisesRegex(CmisError, "FORBIDDEN"):
+            adapter.change(edit("AQc=", user="cmis-admin"), "change", 2, None)
+        with self.assertRaisesRegex(CmisError, "UNSUPPORTED_ADDRESS"):
+            adapter.change(edit("AQc=", offset=129), "change", 3, None)
+        provision = edit("AQc=")
+        adapter.change(provision, "change", 4, None)
+        with self.assertRaisesRegex(CmisError, "REVOKED"):
+            self.read(1)
+        adapter.change(provision, "done", 4, None)
+        self.assertEqual((self.read(0), self.read(1)), (b"\x01\x07",) * 2)
+
+        change = edit("AQM=")
+        adapter.change(change, "change", 5, None)
+        adapter.change(change, "abort", 5, None)
+        self.assertEqual((self.read(0), self.read(1)), (b"\x01\x07",) * 2)
+        self.assertEqual(set(adapter.register_config.values()), {b"\x01\x07"})
+
+        delete = edit(None)
+        with patch.object(self.fixture.sfp_base, "write_eeprom") as upstream:
+            adapter.change(delete, "change", 6, None)
+            adapter.change(delete, "done", 6, None)
+            upstream.assert_not_called()
+        self.assertFalse(adapter.register_config)
+        self.assertEqual(self.read(1), b"\x01\x07")
+        self.service.set_policy(self.admin, "Ethernet0", Policy())
+        self.assertEqual((self.read(0), self.read(1)), (b"\x00\x01",) * 2)
+
     def test_verified_handover_with_abort_and_alias(self):
         from cmis_control import Policy, WriteStatus
 
@@ -936,6 +984,72 @@ class EmulatorServiceTests(unittest.TestCase):
                      and importlib.util.find_spec("redis") and os.getenv("CMIS_TEST_REDIS_SOCKET"),
                      "requires Linux and isolated Redis")
 class EmulatorConfigDBTests(unittest.TestCase):
+    def test_restconf_register_edit_persists_and_compensates_watch_conflict(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from time import time
+
+        from redis import Redis
+        from redis.client import Pipeline
+
+        from cmis_control import Actor, Policy
+        from integration.sonic.emulator_platform import create_emulator_service
+        from integration.sonic.restconf.bridge import Bridge
+        from integration.sonic.restconf.config_db import ConfigPolicies, REGISTER_VALUES
+
+        name = "Ethernet0"
+        key = ConfigPolicies.key(name)
+        admin, operator = Actor("cmis-admin", "admin"), Actor("cmis-operator", "operator")
+        with (Redis(unix_socket_path=os.environ["CMIS_TEST_REDIS_SOCKET"], db=4, decode_responses=True) as db,
+              EmulatorFixture({name: 1}) as fixture, TemporaryDirectory() as directory):
+            self.assertFalse(db.exists(key))
+            service = create_emulator_service(fixture)
+            try:
+                config = ConfigPolicies(service, db)
+                with Bridge(Path(directory) / "bridge.sock", service, os.getuid(), config) as bridge:
+                    def operate(method, part, body=None, actor=operator):
+                        return bridge.dispatch({"user": actor.id, "operation": "register",
+                                                "deadline_ms": int(time() * 1000) + 3000,
+                                                "input": {"interface-name": name, "page": 176, "bank": 1,
+                                                          "offset": 128, "part": part, "method": method,
+                                                          "content": "", "payload": body}})
+
+                    page = {"cmis-page": [{"page-num": 176, "bank": 1, "value": [
+                        {"offset": 128, "size": 2, "value-data": "AQc="}]}]}
+                    with self.assertRaisesRegex(CmisError, "FORBIDDEN"):
+                        operate("PUT", "cmis-page", page)
+                    config.edit(admin, name, lambda _: Policy(write_pages={176}))
+                    with self.assertRaisesRegex(CmisError, "FORBIDDEN"):
+                        operate("PUT", "cmis-page", page, admin)
+                    with self.assertRaisesRegex(CmisError, "NOT_FOUND"):
+                        operate("PUT", "value-data", {"value-data": "AQM="})
+                    self.assertEqual(operate("PUT", "cmis-page", page), ({}, 201))
+                    self.assertEqual(operate("GET", "value-data"), ({"ietf-cmis-control:value-data": "AQc="}, 200))
+                    self.assertEqual(service.read(operator, name, 176, 1, 128, 2), b"\x01\x07")
+
+                    execute = Pipeline.execute
+
+                    def conflict(pipe, *args, **kwargs):
+                        if any(command[0][:2] == ("HSET", key) for command in pipe.command_stack):
+                            db.hset(key, "test-conflict", 1)
+                            db.hdel(key, "test-conflict")
+                        return execute(pipe, *args, **kwargs)
+
+                    with patch.object(Pipeline, "execute", conflict), self.assertRaisesRegex(CmisError, "REVOKED"):
+                        operate("PATCH", "value-data", {"value-data": "AQM="})
+                    self.assertEqual(operate("GET", "value-data"), ({"ietf-cmis-control:value-data": "AQc="}, 200))
+                    self.assertEqual(service.read(operator, name, 176, 1, 128, 2), b"\x01\x07")
+                    self.assertEqual(operate("PATCH", "value-data", {"value-data": "AQM="}), ({}, 204))
+                    self.assertEqual(service.read(operator, name, 176, 1, 128, 2), b"\x01\x03")
+                    self.assertEqual(operate("DELETE", "cmis-page"), ({}, 204))
+                    self.assertEqual(db.hget(key, REGISTER_VALUES), "{}")
+                    self.assertEqual(service.read(operator, name, 176, 1, 128, 2), b"\x01\x03")
+                    config.edit(admin, name, lambda _: Policy())
+                    self.assertEqual(service.read(operator, name, 176, 1, 128, 2), b"\x00\x01")
+            finally:
+                service.close()
+                db.delete(key)
+
     def test_controller_death_during_bank_restore_and_after_commit(self):
         from contextlib import ExitStack
         from multiprocessing import get_context

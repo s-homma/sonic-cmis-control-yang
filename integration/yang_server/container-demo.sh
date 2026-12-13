@@ -5,6 +5,9 @@ cd /workspace
 if [ "${1:-}" != "--emulator" ]; then
     export PYTHONPATH=/workspace/src:/workspace
 fi
+if [ "${1:-}" = "--emulator" ]; then
+    export CMIS_DATASTORE_VALUES=1
+fi
 case "${1:-}" in
     --channel-read|--channel-watch-read)
         export CMIS_POC_BACKEND=mock
@@ -170,6 +173,10 @@ elif [ "${1:-}" = "--emulator" ]; then
     if [ "${2:-}" = "--guard-audit" ]; then
         python3 /workspace/tests/integration/policy_parity.py guard-netconf "$keys/adapter.log" \
             "$keys/cmis-admin" "$keys/cmis-operator"
+        exit
+    fi
+    if [ "${2:-}" = "--register-data" ]; then
+        python3 /workspace/tests/integration/policy_parity.py register-netconf "$keys/cmis-admin" "$keys/cmis-operator"
         exit
     fi
     set -- "${2:-}"

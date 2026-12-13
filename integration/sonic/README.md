@@ -102,6 +102,26 @@ With the same images and mounts, pass `--netconf-policy-parity` or `--restconf-p
 
 The `--netconf-guard-audit` and `--restconf-guard-audit` modes check allowed and protected ranges, the protocol error response for an unadvertised bank, and correlation between structured service records and Platform API calls. [Guard and audit results](../../docs/test-results.md#write-guard-error-responses-and-audit-correlation)
 
+### Edit a register through configuration
+
+The writable emulator exposes a `cmis-page` entry for configuration edits on each bank of vendor page B0h. The supported `value` key is offset 128, with `size` 2. An administrator first adds page 176 to the interface's write allowlist. The authenticated operator can then create or edit the entry. The server prepares the edit under a closed slot gate, verifies the bytes and reopens the grant after commit. On a confirmed abort it restores the previous bytes. A failed or uncertain restoration keeps the grant suspended.
+
+Over NETCONF, use `edit-config` targeting `running` to create a `cmis-page` with `page-num` 176 and the chosen `bank`. Include a `value` entry with `offset` 128, `size` 2 and the Base64 `value-data`. Use `get-config` to read the committed configuration value. The NETCONF launcher applies the register deviation in mock and read-only modes.
+
+Over RESTCONF, create the bank entry with `PUT` to the following path. The example configures bank 0 with the two fictional bytes `01 07`.
+
+```text
+/restconf/data/ietf-interfaces:interfaces/interface=Ethernet0/ietf-cmis-control:cmis-control/cmis-page=176,0
+```
+
+```json
+{"ietf-cmis-control:cmis-page":[{"page-num":176,"bank":0,"value":[{"offset":128,"size":2,"value-data":"AQc="}]}]}
+```
+
+After creation, `GET` or `PATCH` the `/value=128/value-data` suffix. For `PATCH`, use `{"ietf-cmis-control:value-data":"AQM="}`. The configured value remains a datastore record. Use `cmis-read` to check the current EEPROM bytes after an RPC write, revocation or recovery. Deleting the `cmis-page` entry removes its configuration record without issuing a write. Administrative revocation still restores both host defaults. Startup reconciles delegation without replaying saved register values.
+
+Run `--netconf-register-data` and `--restconf-register-data` with the corresponding compatibility images and read-only mounts. The RESTCONF image needs the updated translib overlay and Management Framework patch. Both launchers verify the configured value and the independent RPC read-back, then revoke the grant and confirm host restoration. [Datastore edit checks](../../docs/test-results.md#direct-datastore-register-edit-checkpoint)
+
 The emulator bench command uses the same pinned Python paths. It writes one JSONL row per offered request after warmup and a final summary. For example, offer 100 requests per second with four clients on one slot.
 
 ```sh

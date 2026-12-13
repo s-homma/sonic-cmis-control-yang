@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from cmis_control import Actor, CmisError, Policy
 from cmis_control.transactions import PolicyTransactions
+from integration.yang_server.register_data import register_address
 
 MODULE = "ietf-cmis-control"
 READ_LIST = "remote-read-allowed-pages"
@@ -14,6 +15,7 @@ DEFAULT = "default-policy"
 TABLE = "CMIS_CONTROL"
 REVISION = "revision"
 TRANSACTION = "transaction-id"
+REGISTER_VALUES = "register-values"
 
 
 @dataclass
@@ -64,6 +66,34 @@ class ConfigPolicies:
             return self.parse(self.db.hgetall(self.key(interface)))
         except (self.redis_error, ValueError, TypeError):
             raise CmisError("IO_FAILURE") from None
+
+    @staticmethod
+    def parse_registers(fields):
+        stored = json.loads(fields.get(REGISTER_VALUES, "{}"))
+        if not isinstance(stored, dict):
+            raise ValueError("Invalid stored register values")
+        result = {}
+        for bank, encoded in stored.items():
+            if bank not in ("0", "1") or not isinstance(encoded, str) or len(encoded) != 4:
+                raise ValueError("Invalid stored register entry")
+            value = bytes.fromhex(encoded)
+            if len(value) != 2:
+                raise ValueError("Invalid stored register length")
+            result[register_address(176, int(bank), 128)] = value
+        return result
+
+    def read_registers(self, interface):
+        try:
+            return self.parse_registers(self.db.hgetall(self.key(interface)))
+        except (self.redis_error, ValueError, TypeError):
+            raise CmisError("IO_FAILURE") from None
+
+    def edit_register(self, actor, interface, address, data, *, check_connection=None,
+                      require_existing=False):
+        if not self.writable:
+            raise CmisError("UNSUPPORTED_ADDRESS")
+        return self._edit_emulator(actor, interface, None, register=(address, data),
+                                   check_connection=check_connection, require_existing=require_existing)
 
     def suspend_grants(self):
         self.service.suspend_grants()
@@ -166,8 +196,9 @@ class ConfigPolicies:
             del self.unresolved[interface]
         return current
 
-    def _edit_emulator(self, actor, interface, transform):
-        self.service._authorize(actor, "admin")
+    def _edit_emulator(self, actor, interface, transform, *, register=None, check_connection=None,
+                       require_existing=False):
+        self.service._authorize(actor, "admin" if register is None else "operator")
         self._check_db()
         slot = self.service.slots.resolve(interface)
         key = self.key(interface)
@@ -185,19 +216,41 @@ class ConfigPolicies:
                 if not matches:
                     self.service.inhibit(slot)
                     raise CmisError("REVOKED")
-                current = before[interface]
-                updated = transform(current)
-                if updated == current:
-                    return current
                 revision = int(snapshot[key].get(REVISION, 0)) + 1
-                fields = {DEFAULT: updated.default_policy,
-                          READ_LIST: json.dumps(sorted(updated.read_pages)),
-                          WRITE_LIST: json.dumps(sorted(updated.write_pages)),
-                          REVISION: str(revision), TRANSACTION: transaction}
-                pending = self.transactions.prepare(actor, {interface: updated})
+                fields = {REVISION: str(revision), TRANSACTION: transaction}
+                if register is None:
+                    current = before[interface]
+                    updated = transform(current)
+                    if updated == current:
+                        return current
+                    fields.update({DEFAULT: updated.default_policy,
+                                   READ_LIST: json.dumps(sorted(updated.read_pages)),
+                                   WRITE_LIST: json.dumps(sorted(updated.write_pages))})
+                    pending = self.transactions.prepare(actor, {interface: updated})
+                else:
+                    address, data = register
+                    registers = self.parse_registers(snapshot[key])
+                    current = registers.get(address)
+                    if current is None and (data is None or require_existing):
+                        raise CmisError("NOT_FOUND")
+                    if data is None:
+                        del registers[address]
+                        pending = []
+                    else:
+                        pending = self.transactions.prepare_registers(
+                            actor, interface, {address: data}, check_admission=check_connection)
+                        registers[address] = data
+                    fields[REGISTER_VALUES] = json.dumps({str(item.bank): value.hex()
+                                                         for item, value in registers.items()})
                 self.unresolved[interface] = pending
                 expected = {**snapshot, key: {**snapshot[key], **fields}}
                 self.pending_edits[interface] = PendingEdit(pending, snapshot, expected)
+                if check_connection is not None:
+                    try:
+                        check_connection()
+                    except CmisError:
+                        self.pending_edits[interface].lost_response = True
+                        raise
                 pipe.multi()
                 pipe.hset(key, mapping=fields)
                 results = pipe.execute()

@@ -405,3 +405,22 @@ The reviewed snapshot ran on ARM64 Debian with Python 3.13.5, Go 1.24.13, Redis 
 The Docker runs used `sha256:cb9be72e53b8c9b8df6633462e11373a1924c0a7ec716d46046e4f7c6d119b18` for NETCONF and xcvrd and `sha256:905770e3125911d7fb94a5e5bb52bfae0edaad9de5c9b9e2e28d7ac9a1e59bd4` for RESTCONF. Read-only xcvrd recorded 44 CMIS reads and three DOM updates and confirmed that inventory was removed and restored. Writable xcvrd passed write suppression, both-bank return and recovery from a bank 1 restoration fault.
 
 The component summary SHA-256 was `8ec44a9dc9e6e59f4eeea2a5716377d31a995242a7dfc9522b1465b9597172bd`. The Docker summary SHA-256 was `5ca9fc38983d7ad2e9864dc2f0866e2f244321e4cfb78abb3a9d7203d2403880`. The 14 recovered Docker files matched the operator's checksums, and all 79 test input hashes still matched the Pi snapshot and local source. [Acceptance review](level4-acceptance.md)
+
+### Direct datastore register edit checkpoint
+
+The ARM64 Pi passed 12 unit tests, 55 integration tests, five Go checks and YANG validation without skips. The new tests exercised the NETCONF subscriber with a simulated Sysrepo session and the RESTCONF bridge with real private Redis. Both used the pinned SONiC Platform API on virtual EEPROM. The NETCONF test edited both banks, verified that access was closed during preparation, then checked commit, abort, deletion without EEPROM I/O, and return. The RESTCONF test verified policy and role enforcement, committed register records, read-back, compensation after a real WATCH conflict, subsequent edits, deletion and return. The Go path check accepted the list and leaf route forms and kept operator register edits distinct from administrator policy edits.
+
+The recovered component logs and executable source matched the Pi checksums. The Management Framework patch applied to its pinned source. The operator then ran the direct edit checks in isolated ARM64 containers over NETCONF/SSH and RESTCONF/HTTPS.
+
+| Check | Result | Duration |
+|---|---|---:|
+| NETCONF datastore register edits | Pass | 7 s |
+| NETCONF emulator RPC regression | Pass | 6 s |
+| RESTCONF Management Framework rebuild | Pass | 94 s |
+| RESTCONF coexistence image rebuild | Pass | 218 s |
+| RESTCONF datastore register edits | Pass | 22 s |
+| RESTCONF emulator RPC regression | Pass | 13 s |
+
+Both clients verified that an operator edit was denied before delegation. After delegation, each created and updated `cmis-page/value/value-data` for both B0h banks at offset 128 with size 2. Each checked the configured value through the datastore and independently verified the virtual EEPROM through `cmis-read`. Revocation restored both defaults and denied subsequent edits. The operator could delete the configured entries after revocation. The component results above cover abort and compensation for this path.
+
+All seven recovered Docker files matched the operator's checksums, and the executable source matched the recorded Pi snapshot. The Docker summary SHA-256 was `f551ee044c9df523efc4c7a95aae72e32702cad4aeb8a054bf83745dd26881ee`. The rebuilt RESTCONF coexistence image manifest list digest was `sha256:6d16d783311d69e13a1f6eb5d39b548c80f6e486b1c579c301356f20d2783a74`.

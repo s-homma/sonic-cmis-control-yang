@@ -176,6 +176,11 @@ if [ "${1:-}" = "--emulator" ]; then
                 "$runtime/cert.pem"
         exit
     fi
+    if [ "${2:-}" = "--register-data" ]; then
+        CMIS_TEST_REST_ADMIN="$administrator" CMIS_TEST_REST_OPERATOR="$operator" \
+            python3 /workspace/tests/integration/policy_parity.py register-restconf "$runtime/cert.pem"
+        exit
+    fi
     write_input() {
         printf '{"ietf-cmis-control-rpc:input":{"interface-name":"%s","page":176,"bank":%s,"offset":128,"data":"%s"}}' \
             "${3:-Ethernet0}" "$1" "$2"

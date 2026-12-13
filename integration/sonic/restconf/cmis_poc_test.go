@@ -26,6 +26,21 @@ func TestCmisPaths(t *testing.T) {
 	}
 }
 
+func TestCmisRegisterPaths(t *testing.T) {
+	for _, path := range []string{
+		"/ietf-interfaces:interfaces/interface=Ethernet0/ietf-cmis-control:cmis-control/cmis-page=176,1/value=128/value-data",
+		"/ietf-interfaces:interfaces/interface[name=Ethernet0]/ietf-cmis-control:cmis-control/cmis-page[page-num=176][bank=1]/value[offset=128]",
+		"/ietf-interfaces:interfaces/interface=Ethernet0/ietf-cmis-control:cmis-control/cmis-page=176,1",
+	} {
+		if !IsCmisPocData(path) || !IsCmisPocRegister(path) {
+			t.Fatalf("expected a CMIS register path: %s", path)
+		}
+	}
+	if IsCmisPocRegister("/ietf-interfaces:interfaces/interface=Ethernet0/ietf-cmis-control:cmis-control/default-policy") {
+		t.Fatal("classified a policy edit as an operator register edit")
+	}
+}
+
 func TestCmisRPCInputRejectsDuplicateEnvelope(t *testing.T) {
 	if _, ok := cmisRPCInput([]byte(`{"input":{}}`)); !ok {
 		t.Fatal("valid input was rejected")

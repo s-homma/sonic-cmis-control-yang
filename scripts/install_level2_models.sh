@@ -8,8 +8,13 @@ iana="$YANG_DEPS/iana-if-type@2021-06-21.yang"
 control=yang/ietf-cmis-control@2026-07-12.yang
 rpc=yang/ietf-cmis-control-rpc@2026-07-12.yang
 deviations=yang/cmis-control-poc-deviations.yang
-pyang -p "$YANG_DEPS:yang" "$iface" "$iana" "$control" "$rpc" "$deviations"
-for model in "$iface" "$iana" "$control" "$rpc" "$deviations"; do
+if [ "${CMIS_DATASTORE_VALUES:-}" = 1 ]; then
+    set -- "$iface" "$iana" "$control" "$rpc"
+else
+    set -- "$iface" "$iana" "$control" "$rpc" "$deviations"
+fi
+pyang -p "$YANG_DEPS:yang" "$@"
+for model in "$@"; do
     sysrepoctl -i "$model" -s "$YANG_DEPS:yang"
 done
 for datastore in startup running; do

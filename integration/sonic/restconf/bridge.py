@@ -18,6 +18,7 @@ from cmis_control import CmisError
 from cmis_control.policy import uint8
 from integration.sonic.virtual_platform import create_sonic_service
 from integration.yang_server.adapter import Adapter, RPC
+from integration.yang_server.register_data import register_address, register_page, register_row, register_value
 from .config_db import ConfigPolicies, DEFAULT, MODULE, READ_LIST, WRITE_LIST
 
 MAX_MESSAGE = 8192
@@ -80,8 +81,8 @@ class Bridge(socketserver.UnixStreamServer):
         actor = self.adapter.actor(message["user"])
         if self.separate_management:
             inputs = message["input"]
-            edit = (operation == "data" and actor.role == "admin" and isinstance(inputs, dict)
-                    and inputs.get("method") in ("PUT", "PATCH", "DELETE"))
+            edit = ((operation, actor.role) in (("data", "admin"), ("register", "operator"))
+                    and isinstance(inputs, dict) and inputs.get("method") in ("PUT", "PATCH", "DELETE"))
             if management != edit:
                 raise CmisError("FORBIDDEN")
         if operation in ("cmis-read", "cmis-write") and actor.role != "operator":
@@ -92,6 +93,8 @@ class Bridge(socketserver.UnixStreamServer):
             if self.config is None:
                 raise CmisError("UNSUPPORTED_ADDRESS")
             return self.data(actor, message["input"])
+        if operation == "register":
+            return self.register(actor, message["input"], check_connection=check_connection)
         if operation not in ("cmis-read", "cmis-write"):
             raise CmisError("UNSUPPORTED_ADDRESS")
         inputs = message["input"]
@@ -120,11 +123,66 @@ class Bridge(socketserver.UnixStreamServer):
             return
         operation, inputs = message["operation"], message["input"]
         write = operation == "cmis-write" and output.get("status") == "success"
-        edit = operation == "data" and inputs["method"] in {"PUT", "PATCH", "DELETE"}
+        edit = operation in {"data", "register"} and inputs["method"] in {"PUT", "PATCH", "DELETE"}
         if write or edit:
             slot = self.adapter.service.slots.resolve(inputs["interface-name"])
             self.adapter.service.inhibit(slot)
             logging.warning("RESTCONF bridge response lost after %s, suspended slot %d", operation, slot.number)
+
+    def register(self, actor, inputs, *, check_connection=None):
+        if self.config is None or not self.config.writable:
+            raise CmisError("UNSUPPORTED_ADDRESS")
+        if not isinstance(inputs, dict) or set(inputs) != {
+                "interface-name", "method", "part", "page", "bank", "offset", "content", "payload"}:
+            raise CmisError("INVALID_RANGE")
+        name, part, method = inputs["interface-name"], inputs["part"], inputs["method"]
+        self.adapter.service.slots.resolve(name)
+        if part not in ("cmis-page", "value", "value-data"):
+            raise CmisError("UNSUPPORTED_ADDRESS")
+        address = register_address(inputs["page"], inputs["bank"], inputs["offset"])
+        if method == "GET":
+            if inputs["content"] not in ("", "all", "config"):
+                raise CmisError("UNSUPPORTED_ADDRESS")
+            data = self.config.read_registers(name).get(address)
+            if data is None:
+                raise CmisError("NOT_FOUND")
+            if part == "cmis-page":
+                body = [register_page(address, data)]
+            else:
+                row = register_row(address, data)
+                body = [row] if part == "value" else row["value-data"]
+            return {f"{MODULE}:{part}": body}, 200
+        if actor.role != "operator":
+            raise CmisError("FORBIDDEN")
+        if method == "DELETE" and part != "value-data":
+            self.config.edit_register(actor, name, address, None, check_connection=check_connection)
+            return {}, 204
+        if method not in ("PUT", "PATCH"):
+            raise CmisError("UNSUPPORTED_ADDRESS")
+        payload = inputs["payload"]
+        if not isinstance(payload, dict) or set(payload) not in ({part}, {f"{MODULE}:{part}"}):
+            raise CmisError("INVALID_RANGE")
+        value = next(iter(payload.values()))
+        if part == "cmis-page":
+            if not isinstance(value, list) or len(value) != 1 or not isinstance(value[0], dict):
+                raise CmisError("INVALID_RANGE")
+            page = value[0]
+            if (set(page) != {"page-num", "bank", "value"} or not uint8(page["page-num"])
+                    or not uint8(page["bank"]) or (page["page-num"], page["bank"]) != (address.page, address.bank)):
+                raise CmisError("INVALID_RANGE")
+            value = page["value"]
+        if part != "value-data":
+            if not isinstance(value, list) or len(value) != 1 or not isinstance(value[0], dict):
+                raise CmisError("INVALID_RANGE")
+            row = value[0]
+            if (set(row) != {"offset", "size", "value-data"} or not uint8(row["offset"])
+                    or not uint8(row["size"]) or (row["offset"], row["size"]) != (address.offset, address.size)):
+                raise CmisError("INVALID_RANGE")
+            value = row["value-data"]
+        data = register_value(address, value)
+        previous = self.config.edit_register(actor, name, address, data, check_connection=check_connection,
+                                             require_existing=part != "cmis-page" or method == "PATCH")
+        return {}, (201 if previous is None else 204)
 
 
     def data(self, actor, inputs):

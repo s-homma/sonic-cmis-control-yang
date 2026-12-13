@@ -25,6 +25,8 @@ class Reservation:
     old_lease: object
     new_owner: object
     preimage: tuple = ()
+    register_values: tuple = ()
+    register_guard: object = None
     restored: bool = False
     uncertain: bool = False
     gated: bool = False
@@ -233,6 +235,59 @@ class EmulatorPolicyTransactions:
                 raise
         return reservations
 
+    def prepare_registers(self, actor, interface, updates, *, check_admission=None):
+        """Prepare an edit of the canonical vendor-page ranges under a closed slot gate."""
+        service = self.service
+        with service._audit(actor, interface, "prepare-register-edit", page=VENDOR_PAGE) as fields:
+            service._authorize(actor, "operator")
+            if service.recovery_required:
+                raise CmisError("REVOKED")
+            if not updates or any(address not in RESTORE_REGIONS or type(data) is not bytes
+                                  or len(data) != address.size for address, data in updates.items()):
+                raise CmisError("INVALID_RANGE")
+            slot = service._resolve(interface, fields)
+            deadline = service.clock() + service.management_timeout
+            with locked(slot.manage, deadline, service.clock):
+                service._refresh(slot, deadline)
+                with slot.state:
+                    entry = self._validate(slot, {})
+                    if entry.new_owner != interface or entry.old_lease is None or entry.insertion is None:
+                        raise CmisError("FORBIDDEN")
+                    slot.revision = entry.revision
+                    slot.changing = True
+                host_alive = None
+
+                def guard(limit):
+                    if host_alive is not None and not host_alive():
+                        raise CmisError("IO_FAILURE")
+                    if service.topology is not None:
+                        service.topology.require(limit)
+
+                entry.register_guard = guard
+
+                def prepare_write(platform):
+                    platform.fixture.require_gate(slot.number, entry.insertion, "remote")
+                    entry.preimage = self._values(platform, entry)
+                    entry.register_values = tuple(updates.get(address, value)
+                                                  for address, value in zip(RESTORE_REGIONS, entry.preimage))
+                    guard(deadline)
+                    if check_admission is not None:
+                        check_admission()
+                    platform.fixture.set_gate(slot.number, entry.insertion, "blocked")
+                    entry.gated = True
+                    self._apply_registers(platform, entry, entry.register_values, deadline, check_admission)
+
+                try:
+                    if service.check_host is not None:
+                        host_alive = service.check_host(slot.number, deadline)
+                    self._run_slot(entry, deadline, prepare_write)
+                except Exception:
+                    if entry.gated:
+                        entry.uncertain = True
+                    self._finalize([entry], False, service.clock() + service.management_timeout)
+                    raise
+                return [entry]
+
     def _validate(self, slot, edits):
         backend = self.service.backend
         if slot.changing:
@@ -290,15 +345,34 @@ class EmulatorPolicyTransactions:
                                                                   address.offset), address.size)
                      for address in RESTORE_REGIONS)
 
-    def _apply(self, platform, entry, values, deadline):
+    def _apply(self, platform, entry, values, deadline, claim=lambda: None):
         backend = self.service.backend
         platform.fixture.require_gate(entry.slot.number, entry.insertion, "blocked")
         for address, current, desired in zip(RESTORE_REGIONS, self._values(platform, entry), values):
             if current != desired:
-                backend._write_scoped(entry.slot, entry.generation, address, desired,
-                                      deadline, lambda: None)
+                backend._write_scoped(entry.slot, entry.generation, address, desired, deadline, claim)
         if self._values(platform, entry) != values:
             raise CmisError("WRITE_UNCERTAIN")
+
+    def _apply_registers(self, platform, entry, values, deadline, check_admission=None):
+        def claim():
+            entry.register_guard(deadline)
+            if check_admission is not None:
+                check_admission()
+
+        topology = self.service.topology
+        if topology is None:
+            claim()
+            self._apply(platform, entry, values, deadline, claim)
+            return
+        with topology.watch(deadline) as (require_current, confirm):
+            def guarded_claim():
+                claim()
+                require_current()
+
+            guarded_claim()
+            self._apply(platform, entry, values, deadline, guarded_claim)
+            confirm()
 
     def _prepare_slot(self, entry, deadline):
         if entry.new_owner and not entry.old_lease:
@@ -386,7 +460,18 @@ class EmulatorPolicyTransactions:
                 if entry.uncertain or (entry.new_owner and entry.old_lease
                                        and entry.old_lease.owner != Owner.REMOTE):
                     raise CmisError("WRITE_UNCERTAIN")
-                if entry.restored:
+                if entry.register_values and entry.gated:
+                    if not suspended:
+                        def check_registers(platform):
+                            entry.register_guard(deadline)
+                            platform.fixture.require_gate(slot.number, entry.insertion, "blocked")
+                            if self._values(platform, entry) != entry.register_values:
+                                raise CmisError("WRITE_UNCERTAIN")
+                            if not commit:
+                                self._apply_registers(platform, entry, entry.preimage, deadline)
+
+                        self._run_slot(entry, deadline, check_registers)
+                elif entry.restored:
                     def check(platform):
                         if commit and self._values(platform, entry) != (HOST_DEFAULT,) * 2:
                             raise CmisError("WRITE_UNCERTAIN")

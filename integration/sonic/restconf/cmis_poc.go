@@ -19,8 +19,10 @@ import (
 )
 
 const cmisRPCPrefix = "/ietf-cmis-control-rpc:"
+const cmisControlPath = `^/ietf-interfaces:interfaces/interface(?:\[name=(Ethernet[0-9]+)\]|=(Ethernet[0-9]+))/ietf-cmis-control:cmis-control`
 
-var cmisDataPath = regexp.MustCompile(`^/ietf-interfaces:interfaces/interface(?:\[name=(Ethernet[0-9]+)\]|=(Ethernet[0-9]+))/ietf-cmis-control:cmis-control(?:/([a-z-]+)(?:\[page-num=([0-9]+)\]|=([0-9]+))?)?$`)
+var cmisDataPath = regexp.MustCompile(cmisControlPath + `(?:/([a-z-]+)(?:\[page-num=([0-9]+)\]|=([0-9]+))?)?$`)
+var cmisRegisterPath = regexp.MustCompile(cmisControlPath + `/cmis-page(?:\[page-num=([0-9]+)\]\[bank=([0-9]+)\]|=([0-9]+),([0-9]+))(/value(?:\[offset=([0-9]+)\]|=([0-9]+))(/value-data)?)?$`)
 
 type CmisBridgeError struct {
 	Status int
@@ -34,7 +36,11 @@ func IsCmisPocAction(path string) bool {
 }
 
 func IsCmisPocData(path string) bool {
-	return cmisDataPath.MatchString(path)
+	return cmisDataPath.MatchString(path) || IsCmisPocRegister(path)
+}
+
+func IsCmisPocRegister(path string) bool {
+	return cmisRegisterPath.MatchString(path)
 }
 
 func cmisPocAction(req ActionRequest) (ActionResponse, error) {
@@ -90,6 +96,10 @@ func CmisPocData(ctx context.Context, user, method, path, content string, payloa
 	if user == "" {
 		return http.StatusUnauthorized, nil, fmt.Errorf("CMIS requires authentication")
 	}
+	register := cmisRegisterPath.FindStringSubmatch(path)
+	if register != nil {
+		return cmisPocRegister(ctx, user, method, content, payload, register)
+	}
 	match := cmisDataPath.FindStringSubmatch(path)
 	if match == nil {
 		return http.StatusBadRequest, nil, fmt.Errorf("invalid CMIS data path")
@@ -128,6 +138,36 @@ func CmisPocData(ctx context.Context, user, method, path, content string, payloa
 	return status, nil, nil
 }
 
+func cmisPocRegister(ctx context.Context, user, method, content string, payload []byte, match []string) (int, []byte, error) {
+	page, pageErr := strconv.ParseUint(match[3]+match[5], 10, 8)
+	bank, bankErr := strconv.ParseUint(match[4]+match[6], 10, 8)
+	if pageErr != nil || bankErr != nil || len(payload) > 4096 || (len(payload) > 0 && !json.Valid(payload)) {
+		return http.StatusBadRequest, nil, fmt.Errorf("invalid CMIS register request")
+	}
+	part, offset := "cmis-page", uint64(128)
+	if match[7] != "" {
+		part = "value"
+		parsed, err := strconv.ParseUint(match[8]+match[9], 10, 8)
+		if err != nil {
+			return http.StatusBadRequest, nil, fmt.Errorf("invalid CMIS register offset")
+		}
+		offset = parsed
+		if match[10] != "" {
+			part = "value-data"
+		}
+	}
+	if method == "HEAD" {
+		method = "GET"
+	}
+	management := user == "cmis-operator" && (method == "PUT" || method == "PATCH" || method == "DELETE")
+	input := map[string]interface{}{
+		"interface-name": match[1] + match[2], "method": method, "part": part,
+		"page": page, "bank": bank, "offset": offset, "content": content, "payload": json.RawMessage(payload),
+	}
+	body, status, err := callCmisBridge(ctx, user, "register", input, management)
+	return status, body, err
+}
+
 func callCmisBridge(ctx context.Context, user, operation string, input interface{}, management bool) (json.RawMessage, int, error) {
 	fail := func(status int, reason string) (json.RawMessage, int, error) {
 		return nil, status, CmisBridgeError{status, reason}
@@ -142,7 +182,7 @@ func callCmisBridge(ctx context.Context, user, operation string, input interface
 		return fail(http.StatusServiceUnavailable, "bridge unavailable")
 	}
 	budget := 1500 * time.Millisecond
-	if operation == "data" {
+	if operation == "data" || operation == "register" {
 		budget = 4 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)

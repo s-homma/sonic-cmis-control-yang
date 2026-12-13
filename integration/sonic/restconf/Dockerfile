@@ -25,7 +25,7 @@ COPY integration/sonic/patches/ /cmis/patches/
 COPY integration/sonic/restconf/cmis_poc.go /cmis/cmis_poc.go
 RUN cd /build/sonic-mgmt-common && patch -p1 < /cmis/patches/0002-mgmt-common-cmis-action.patch \
     && install -m 644 /cmis/cmis_poc.go translib/cmis_poc.go \
-    && install -m 644 /cmis/yang/*@2026-07-12.yang /cmis/yang/cmis-control-poc-deviations.yang models/yang/ \
+    && install -m 644 /cmis/yang/*@2026-07-12.yang models/yang/ \
     && ln -s common/ietf-interfaces.yang models/yang/ietf-interfaces.yang \
     && gofmt -w translib/cmis_poc.go translib/translib.go \
     && cd /build/sonic-mgmt-framework \

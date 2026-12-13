@@ -118,7 +118,22 @@ def netconf_client(stack, admin_key, operator_key):
         fields = ("data",) if data is None else ("status", "post-write-value")
         return {name: value for name in fields if (value := element(reply, RPC, name)) is not None}
 
-    return edit, policy, rpc
+    def register(bank, data, *, create=False, denied=False):
+        delete = f' xmlns:nc="{NC}" nc:operation="delete"' if data is None else ""
+        value = "" if data is None else f"<value><offset>128</offset><size>2</size><value-data>{data}</value-data></value>"
+        node = (f'<cmis-control xmlns="{CONTROL}"><cmis-page{delete}><page-num>176</page-num>'
+                f"<bank>{bank}</bank>{value}</cmis-page></cmis-control>")
+        config = f'<config xmlns="{NC}">{INTERFACE.format(node)}</config>'
+        expect(lambda: operator.edit_config(target="running", config=config), denied)
+
+    def register_data(bank):
+        tree = ET.fromstring(operator.get_config("running", ("subtree", INTERFACE.format(""))).xml)
+        for page in tree.iter(f"{{{CONTROL}}}cmis-page"):
+            if page.findtext(f"{{{CONTROL}}}bank") == str(bank):
+                return element(page, CONTROL, "value-data")
+        return None
+
+    return edit, policy, rpc, register, register_data
 
 
 def restconf_client(stack, cert):
@@ -165,11 +180,27 @@ def restconf_client(stack, cert):
                          status, "operator", {"ietf-cmis-control-rpc:input": inputs}, error_tag=tag)
         return None if result is None else result["ietf-cmis-control-rpc:output"]
 
-    return edit, policy, rpc
+    def register(bank, data, *, create=False, denied=False):
+        page = f"{root}/cmis-page=176,{bank}"
+        if data is None:
+            request("DELETE", page, 204, "operator")
+        elif create:
+            body = {"ietf-cmis-control:cmis-page": [{"page-num": 176, "bank": bank, "value": [
+                {"offset": 128, "size": 2, "value-data": data}]}]}
+            request("PUT", page, 403 if denied else 201, "operator", body)
+        else:
+            request("PATCH", f"{page}/value=128/value-data", 403 if denied else 204, "operator",
+                    {"ietf-cmis-control:value-data": data})
+
+    def register_data(bank):
+        result = request("GET", f"{root}/cmis-page=176,{bank}/value=128/value-data?content=config", 200, "operator")
+        return result["ietf-cmis-control:value-data"]
+
+    return edit, policy, rpc, register, register_data
 
 
 def verify(client, marker, log):
-    edit, policy, rpc = client
+    edit, policy, rpc, *_ = client
     defaults, modified = ("AAE=", "AAE="), ("AQM=", "AQc=")
 
     def values():
@@ -234,7 +265,7 @@ def verify(client, marker, log):
 
 
 def verify_guards(client, log, mode, connection):
-    edit, policy, rpc = client
+    edit, policy, rpc, *_ = client
     start = log.stat().st_size
     protected = (
         (0, 0, 1, "qQ==", "not-permitted", "FORBIDDEN"),
@@ -314,6 +345,25 @@ def verify_guards(client, log, mode, connection):
     print("Both banks restored; test data and authentication material absent from checked logs")
 
 
+def verify_registers(client):
+    edit, _, rpc, register, register_data = client
+    register(0, "AQM=", create=True, denied=True)
+    edit(WRITE, 176)
+    for bank in (0, 1):
+        register(bank, "AQM=", create=True)
+        check(register_data(bank), "AQM=")
+        check(rpc(bank), {"data": "AQM="})
+        register(bank, "AQc=")
+        check(register_data(bank), "AQc=")
+        check(rpc(bank), {"data": "AQc="})
+    edit(WRITE, None)
+    for bank in (0, 1):
+        check(rpc(bank), {"data": "AAE="})
+        register(bank, "AQM=", denied=True)
+        register(bank, None)
+    print("Datastore edits reached both virtual banks; revocation restored both defaults and denied further edits")
+
+
 if __name__ == "__main__":
     action, path, *arguments = sys.argv[1:]
     purpose, mode = action.split("-", 1)
@@ -328,5 +378,7 @@ if __name__ == "__main__":
                 verify(connect(stack, *connection), Path(path), Path(log))
             elif purpose == "guard":
                 verify_guards(connect(stack, *arguments), Path(path), mode, arguments)
+            elif purpose == "register":
+                verify_registers(connect(stack, path, *arguments))
             else:
                 raise SystemExit("Unknown test mode")

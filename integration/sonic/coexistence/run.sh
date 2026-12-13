@@ -75,10 +75,12 @@ case "${1:-}" in
     --netconf-emulator) /workspace/integration/yang_server/container-demo.sh --emulator; exit ;;
     --netconf-policy-parity) /workspace/integration/yang_server/container-demo.sh --emulator --policy-parity; exit ;;
     --netconf-guard-audit) /workspace/integration/yang_server/container-demo.sh --emulator --guard-audit; exit ;;
+    --netconf-register-data) /workspace/integration/yang_server/container-demo.sh --emulator --register-data; exit ;;
     --netconf-receive-limit) /workspace/integration/yang_server/container-demo.sh --receive-limit; exit ;;
     --restconf-emulator) /workspace/integration/sonic/restconf/run.sh --emulator; exit ;;
     --restconf-policy-parity) /workspace/integration/sonic/restconf/run.sh --emulator --policy-parity; exit ;;
     --restconf-guard-audit) /workspace/integration/sonic/restconf/run.sh --emulator --guard-audit; exit ;;
+    --restconf-register-data) /workspace/integration/sonic/restconf/run.sh --emulator --register-data; exit ;;
     --netconf-restart) /workspace/integration/yang_server/container-demo.sh --emulator --restart; exit ;;
     --netconf-tcp-disconnect) /workspace/integration/yang_server/container-demo.sh --emulator --tcp-disconnect; exit ;;
     --netconf-frontend-restart) /workspace/integration/yang_server/container-demo.sh --emulator --frontend-restart; exit ;;

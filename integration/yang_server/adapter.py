@@ -1,7 +1,6 @@
 """Sysrepo subscriptions for CMIS, served by Netopeer2."""
 
 import base64
-import binascii
 import logging
 import os
 import signal
@@ -11,6 +10,7 @@ from uuid import uuid4
 from cmis_control import Actor, CmisError, Policy, WriteStatus, create_mock_service
 from cmis_control.audit import REQUEST_ID
 from cmis_control.transactions import PolicyTransactions
+from .register_data import decode_binary, register_address, register_value
 
 CONTROL = "ietf-cmis-control"
 RPC = "ietf-cmis-control-rpc"
@@ -26,6 +26,8 @@ class Adapter:
         self.transactions = getattr(service, "policy_transactions", None) or PolicyTransactions(service)
         self.pending = {}
         self.pending_since = {}
+        self.register_config = {}
+        self.pending_registers = {}
         self.probe_host = probe_host
         self.frontend_check = frontend_check
         self.session_guard = session_guard
@@ -46,12 +48,15 @@ class Adapter:
             raise CmisError("FORBIDDEN")
         return Actor(user, ROLES[user])
 
-    def policies(self, tree):
+    @staticmethod
+    def interface_config(tree):
         records = tree.get("ietf-interfaces:interfaces", tree.get("interfaces", {}))
-        result = {name: Policy() for name in self.service.slots.by_name}
         for record in records.get("interface", []):
-            name = record["name"]
-            config = record.get(CONTAINER, record.get("cmis-control", {}))
+            yield record["name"], record.get(CONTAINER, record.get("cmis-control", {}))
+
+    def policies(self, tree):
+        result = {name: Policy() for name in self.service.slots.by_name}
+        for name, config in self.interface_config(tree):
             policy = Policy(
                 config.get("default-policy", "read-only"),
                 {row["page-num"] for row in config.get("remote-read-allowed-pages", [])},
@@ -62,6 +67,20 @@ class Adapter:
             elif policy != Policy() and self.transactions is getattr(self.service, "policy_transactions", None):
                 raise CmisError("UNKNOWN_INTERFACE")
         return result
+
+    def registers(self, tree):
+        values = {}
+        for name, config in self.interface_config(tree):
+            for page in config.get("cmis-page", []):
+                self.service.slots.resolve(name)
+                if set(page) != {"page-num", "bank", "value"} or len(page["value"]) != 1:
+                    raise CmisError("UNSUPPORTED_ADDRESS")
+                record, = page["value"]
+                if set(record) != {"offset", "size", "value-data"}:
+                    raise CmisError("UNSUPPORTED_ADDRESS")
+                address = register_address(page["page-num"], page["bank"], record["offset"], record["size"])
+                values[name, address] = register_value(address, record["value-data"], xml=True)
+        return values
 
     def change(self, session, event, request_id, _):
         if event not in {"change", "done", "abort"}:
@@ -76,11 +95,30 @@ class Adapter:
                 return
             actor = self.actor(user)
             self._check_frontend()
-            candidate = self.policies(session.get_data(INTERFACES))
+            tree = session.get_data(INTERFACES)
+            candidate = self.policies(tree)
+            registers = self.registers(tree)
             changes = {name: policy for name, policy in candidate.items()
-                       if policy != self.service.get_policy(actor, name)
-                       or self.service.slots.resolve(name).leases}
-            self.pending[key] = self.transactions.prepare(actor, changes)
+                       if policy != self.service.get_policy(actor, name)}
+            if registers != self.register_config:
+                self.service._authorize(actor, "operator")
+                if changes or self.transactions is not getattr(self.service, "policy_transactions", None):
+                    raise CmisError("FORBIDDEN")
+                changed = {item for item in registers.keys() | self.register_config.keys()
+                           if registers.get(item) != self.register_config.get(item)}
+                names = {name for name, _ in changed}
+                if len(names) != 1:
+                    raise CmisError("UNSUPPORTED_ADDRESS")
+                name, = names
+                updates = {address: registers[name, address] for _, address in changed
+                           if (name, address) in registers}
+                self.pending[key] = (self.transactions.prepare_registers(
+                    actor, name, updates, check_admission=self._check_frontend) if updates else [])
+                self.pending_registers[key] = registers
+            else:
+                changes.update({name: policy for name, policy in candidate.items()
+                                if self.service.slots.resolve(name).leases})
+                self.pending[key] = self.transactions.prepare(actor, changes)
             self.pending_since[key] = self.service.clock()
         elif key in self.pending:
             reservations = self.pending[key]
@@ -90,6 +128,9 @@ class Adapter:
                 self.suspended.discard(key)
             else:
                 self.transactions.finish(reservations, commit=event == "done")
+            registers = self.pending_registers.pop(key, None)
+            if event == "done" and registers is not None:
+                self.register_config = registers
             del self.pending[key], self.pending_since[key]
             if event == "done" and self.probe_host:
                 self._probe_host(request_id, self.actor(user), reservations)
@@ -99,11 +140,20 @@ class Adapter:
             return
         session.lock("ietf-interfaces")
         try:
-            policies = self.policies(session.get_data(INTERFACES))
+            tree = session.get_data(INTERFACES)
+            policies = self.policies(tree)
             for key, since in tuple(self.pending_since.items()):
                 if self.service.clock() - since < 5:
                     continue
-                if self.transactions is getattr(self.service, "policy_transactions", None):
+                if key in self.pending_registers:
+                    registers = self.registers(tree)
+                    committed = registers == self.pending_registers[key]
+                    if not committed and registers != self.register_config:
+                        raise CmisError("REVOKED")
+                    self.transactions.finish(self.pending[key], commit=committed, suspended=True)
+                    self.register_config = registers
+                    del self.pending_registers[key]
+                elif self.transactions is getattr(self.service, "policy_transactions", None):
                     self.transactions.reconcile(self.pending[key], policies)
                 else:
                     self.transactions.reconcile_read_only(actor, self.pending[key], policies)
@@ -145,19 +195,7 @@ class Adapter:
                 REQUEST_ID.reset(token)
             return {"data": base64.b64encode(value).decode("ascii")}
         if xpath == "/" + RPC + ":cmis-write":
-            wire_data = inputs["data"]
-            if not isinstance(wire_data, str) or len(wire_data) > 1024:
-                raise CmisError("INVALID_RANGE")
-            if not details.get("json_wire"):
-                wire_data = wire_data.translate(str.maketrans("", "", " \t\r\n"))
-            if len(wire_data) > 172:
-                raise CmisError("INVALID_RANGE")
-            try:
-                data = base64.b64decode(wire_data, validate=True)
-            except (binascii.Error, ValueError):
-                raise CmisError("INVALID_RANGE") from None
-            if base64.b64encode(data).decode("ascii") != wire_data:
-                raise CmisError("INVALID_RANGE")
+            data = decode_binary(inputs["data"], xml=not details.get("json_wire"))
             token = REQUEST_ID.set(request_id)
             try:
                 check_admission = details.get("check_admission")
@@ -243,6 +281,7 @@ def main(configure_test_subscriptions=None, *, service=None, frontend_check=None
         admin = Actor("bootstrap", "admin")
         if adapter.transactions is getattr(service, "policy_transactions", None):
             service.initialize_from_datastore(startup)
+            adapter.register_config = adapter.registers(running)
         else:
             if any(policy.write_pages for policy in startup.values()):
                 raise RuntimeError("Clear retained write allowlists before starting CMIS control")

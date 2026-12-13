@@ -21,13 +21,14 @@
  	"github.com/golang/glog"
  	//"github.com/msteinert/pam"
  	"golang.org/x/crypto/ssh"
-@@ -130,11 +132,13 @@
+@@ -130,11 +132,14 @@
  	glog.Infof("[%s] Authentication passed. user=%s ", rc.ID, username)
  
  	//Allow SET request only if user belong to admin group
 -	if isWriteOperation(r) && IsAdminGroup(username) == false {
 +	cmisRPC := r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, restconfOperPathPrefix) && translib.IsCmisPocAction(trimRestconfPrefix(r.URL.Path))
-+	if isWriteOperation(r) && !cmisRPC && IsAdminGroup(username) == false {
++	cmisRegister := translib.IsCmisPocRegister(trimRestconfPrefix(r.URL.Path))
++	if isWriteOperation(r) && !cmisRPC && !cmisRegister && IsAdminGroup(username) == false {
  		glog.Warningf("[%s] Not an admin; cannot allow %s", rc.ID, r.Method)
  		return httpError(http.StatusForbidden, "Not an admin user")
  	}
