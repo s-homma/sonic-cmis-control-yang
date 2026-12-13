@@ -1,0 +1,17 @@
+--- a/src/common.c
++++ b/src/common.c
+@@ -732,6 +732,14 @@
+     sr_session_push_orig_data(sr_sess, sizeof nc_id, &nc_id);
+     username = nc_session_get_username(new_session);
+     sr_session_push_orig_data(sr_sess, strlen(username) + 1, username);
++    /* The isolated CMIS adapter uses the authenticated SSH peer's TCP port. */
++    if (nc_session_get_ti(new_session) == NC_TI_SSH && nc_session_get_host(new_session) &&
++            !strcmp(nc_session_get_host(new_session), "127.0.0.1")) {
++        uint32_t peer_port = nc_session_get_port(new_session);
++        if (sr_session_push_orig_data(sr_sess, sizeof peer_port, &peer_port)) {
++            goto error;
++        }
++    }
+ 
+     /* set NACM username for it to be applied */
+     if (sr_nacm_set_user(sr_sess, username)) {

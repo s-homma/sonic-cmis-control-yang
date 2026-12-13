@@ -4,13 +4,17 @@ import argparse
 import json
 import logging
 import os
+import select
+import selectors
 import socket
 import socketserver
 import struct
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
-from time import time
+from time import monotonic, time
 
-from cmis_control import CmisError, Policy
+from cmis_control import CmisError
 from cmis_control.policy import uint8
 from integration.sonic.virtual_platform import create_sonic_service
 from integration.yang_server.adapter import Adapter, RPC
@@ -20,19 +24,51 @@ MAX_MESSAGE = 8192
 
 
 class Bridge(socketserver.UnixStreamServer):
+    request_queue_size = 4
+    frame_timeout = 2
+
     def __init__(self, path, service, peer_uid, config=None):
         if not hasattr(socket, "SO_PEERCRED"):
             raise RuntimeError("Linux SO_PEERCRED is required")
         self.adapter = Adapter(service)
         self.peer_uid = peer_uid
+        self.peer_pid = None
         self.config = config
+        self.separate_management = False
         super().__init__(str(path), Request)
 
-    def verify_request(self, request, address):
-        _, uid, _ = struct.unpack("3i", request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        return uid == self.peer_uid
+    @contextmanager
+    def management_queue(self, path, group=None):
+        self.separate_management = True
+        self.frame_timeout = 0.25
+        with ManagementListener(path, self) as management, selectors.DefaultSelector() as ready:
+            if group is not None:
+                os.chown(path, -1, group)
+            ready.register(self, selectors.EVENT_READ)
+            ready.register(management, selectors.EVENT_READ)
+            def handle_ready():
+                listeners = {key.fileobj for key, _ in ready.select()}
+                # Complete at most one ordinary request before checking for waiting revocations.
+                (management if management in listeners else self).handle_request()
 
-    def dispatch(self, message):
+            yield handle_ready
+
+    def serve_with_management(self, path, group=None):
+        with self.management_queue(path, group) as handle_ready:
+            while True:
+                handle_ready()
+
+    def verify_request(self, request, address):
+        pid, uid, _ = struct.unpack("iII", request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid != self.peer_uid:
+            return False
+        if self.config is not None and self.config.writable and self.peer_pid not in (None, pid):
+            self.config.suspend_grants()
+            logging.warning("RESTCONF peer replaced, active controller grants suspended")
+        self.peer_pid = pid
+        return True
+
+    def dispatch(self, message, *, check_connection=None, management=False):
         if not isinstance(message, dict) or set(message) != {"user", "operation", "deadline_ms", "input"}:
             raise CmisError("INVALID_RANGE")
         deadline = message["deadline_ms"]
@@ -41,12 +77,21 @@ class Bridge(socketserver.UnixStreamServer):
         if not isinstance(message["user"], str):
             raise CmisError("INVALID_RANGE")
         operation = message["operation"]
+        actor = self.adapter.actor(message["user"])
+        if self.separate_management:
+            inputs = message["input"]
+            edit = (operation == "data" and actor.role == "admin" and isinstance(inputs, dict)
+                    and inputs.get("method") in ("PUT", "PATCH", "DELETE"))
+            if management != edit:
+                raise CmisError("FORBIDDEN")
+        if operation in ("cmis-read", "cmis-write") and actor.role != "operator":
+            raise CmisError("FORBIDDEN")
         if self.config is not None and self.config.unresolved:
             self.config.reconcile()
         if operation == "data":
             if self.config is None:
                 raise CmisError("UNSUPPORTED_ADDRESS")
-            return self.data(self.adapter.actor(message["user"]), message["input"])
+            return self.data(actor, message["input"])
         if operation not in ("cmis-read", "cmis-write"):
             raise CmisError("UNSUPPORTED_ADDRESS")
         inputs = message["input"]
@@ -60,7 +105,26 @@ class Bridge(socketserver.UnixStreamServer):
             raise CmisError("INVALID_RANGE")
         if operation == "cmis-write" and not isinstance(inputs["data"], str):
             raise CmisError("INVALID_RANGE")
-        return self.adapter.rpc("/" + RPC + ":" + operation, inputs, "rpc", None, user=message["user"])
+        if self.config is not None and self.config.writable and operation == "cmis-write":
+            self.config.require_synchronized(inputs["interface-name"])
+        remaining = deadline / 1000 - time()
+        if remaining <= 0:
+            raise CmisError("TIMEOUT")
+        return self.adapter.rpc("/" + RPC + ":" + operation, inputs, "rpc", None,
+                                user=message["user"], json_wire=True,
+                                deadline=self.adapter.service.clock() + remaining,
+                                check_admission=check_connection)
+
+    def suspend_after_response_loss(self, message, output):
+        if self.config is None or not self.config.writable:
+            return
+        operation, inputs = message["operation"], message["input"]
+        write = operation == "cmis-write" and output.get("status") == "success"
+        edit = operation == "data" and inputs["method"] in {"PUT", "PATCH", "DELETE"}
+        if write or edit:
+            slot = self.adapter.service.slots.resolve(inputs["interface-name"])
+            self.adapter.service.inhibit(slot)
+            logging.warning("RESTCONF bridge response lost after %s, suspended slot %d", operation, slot.number)
 
 
     def data(self, actor, inputs):
@@ -77,15 +141,17 @@ class Bridge(socketserver.UnixStreamServer):
                 policy = self.config.read(name)
                 values = {DEFAULT: policy.default_policy,
                           READ_LIST: [{"page-num": allowed} for allowed in sorted(policy.read_pages)]}
+                if self.config.writable:
+                    values[WRITE_LIST] = [{"page-num": allowed} for allowed in sorted(policy.write_pages)]
             if content != "config":
                 info = self.adapter.service.get_info(actor, name)
                 values["cmis-enabled"] = info.cmis_enabled
                 if info.cmis_version is not None:
                     values["cmis-version"] = info.cmis_version
             return {MODULE + ":cmis-control": values}, 200
-        if actor.role != "admin" or leaf == WRITE_LIST:
+        if actor.role != "admin" or (leaf == WRITE_LIST and not self.config.writable):
             raise CmisError("FORBIDDEN")
-        if method not in ("PUT", "PATCH", "DELETE") or leaf not in (DEFAULT, READ_LIST):
+        if method not in ("PUT", "PATCH", "DELETE") or leaf not in (DEFAULT, READ_LIST, WRITE_LIST):
             raise CmisError("UNSUPPORTED_ADDRESS")
         if method != "DELETE":
             if not isinstance(payload, dict) or len(payload) != 1:
@@ -97,7 +163,7 @@ class Bridge(socketserver.UnixStreamServer):
             if page is not None:
                 raise CmisError("INVALID_RANGE")
             default = "read-only" if method == "DELETE" else value
-            self.config.edit(actor, name, lambda prior: Policy(default, prior.read_pages))
+            self.config.edit(actor, name, lambda prior: replace(prior, default_policy=default))
         else:
             if not uint8(page) or (method != "DELETE" and (
                 not isinstance(value, list) or len(value) != 1 or not isinstance(value[0], dict)
@@ -106,40 +172,95 @@ class Bridge(socketserver.UnixStreamServer):
             )):
                 raise CmisError("INVALID_RANGE")
 
+            field = "write_pages" if leaf == WRITE_LIST else "read_pages"
+
             def transform(prior):
-                if method in ("DELETE", "PATCH") and page not in prior.read_pages:
+                allowed = getattr(prior, field)
+                if method in ("DELETE", "PATCH") and page not in allowed:
                     raise CmisError("NOT_FOUND")
-                allowed = prior.read_pages - {page} if method == "DELETE" else prior.read_pages | {page}
-                return Policy(prior.default_policy, allowed)
+                updated = allowed - {page} if method == "DELETE" else allowed | {page}
+                return replace(prior, **{field: updated})
 
             prior = self.config.edit(actor, name, transform)
-            if method == "PUT" and page not in prior.read_pages:
+            if method == "PUT" and page not in getattr(prior, field):
                 return {}, 201
         return {}, 204
 
 
+class ManagementListener(socketserver.UnixStreamServer):
+    """Give authenticated configuration edits an independent receive queue."""
+
+    request_queue_size = 4
+    frame_timeout = 2
+
+    def __init__(self, path, bridge):
+        self.bridge = bridge
+        super().__init__(str(path), Request)
+
+    def verify_request(self, request, address):
+        return self.bridge.verify_request(request, address)
+
+    def dispatch(self, message, *, check_connection=None):
+        return self.bridge.dispatch(message, check_connection=check_connection, management=True)
+
+    def suspend_after_response_loss(self, message, output):
+        self.bridge.suspend_after_response_loss(message, output)
+
+
+def unique_json_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise CmisError("INVALID_RANGE")
+        obj[key] = value
+    return obj
+
+
 class Request(socketserver.StreamRequestHandler):
-    def handle(self):
-        self.request.settimeout(2)
+    def require_connection(self):
+        poller = select.poll()
+        # POLLHUP detects a closed peer while allowing it to finish sending and wait for the reply.
         try:
-            raw = self.rfile.readline(MAX_MESSAGE + 1)
-            if not raw.endswith(b"\n") or len(raw) > MAX_MESSAGE:
-                raise CmisError("INVALID_RANGE")
-            output = self.server.dispatch(json.loads(raw))
+            poller.register(self.request, select.POLLHUP | select.POLLERR)
+            if not poller.poll(0):
+                return
+        except (OSError, ValueError):
+            pass
+        raise CmisError("IO_FAILURE")
+
+    def handle(self):
+        output = None
+        try:
+            raw = bytearray()
+            deadline = monotonic() + self.server.frame_timeout
+            while not raw.endswith(b"\n"):
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    return
+                self.request.settimeout(remaining)
+                packet = self.request.recv(MAX_MESSAGE + 1 - len(raw))
+                raw.extend(packet)
+                if not packet or len(raw) > MAX_MESSAGE:
+                    raise CmisError("INVALID_RANGE")
+            message = json.loads(raw, object_pairs_hook=unique_json_object)
+            self.require_connection()
+            output = self.server.dispatch(message, check_connection=self.require_connection)
             if isinstance(output, tuple):
                 result = {"output": output[0], "status": output[1]}
             else:
                 result = {"output": output}
-        except (UnicodeError, json.JSONDecodeError):
+        except (ValueError, RecursionError):
             result = {"error": "INVALID_RANGE"}
         except CmisError as error:
             result = {"error": error.reason}
-        except TimeoutError:
+        except (ConnectionResetError, TimeoutError):
             return
         try:
+            self.request.settimeout(1)
             self.wfile.write(json.dumps(result).encode() + b"\n")
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
-            pass
+            if output is not None:
+                self.server.suspend_after_response_loss(message, output)
 
 
 def main():

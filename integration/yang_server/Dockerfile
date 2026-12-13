@@ -11,10 +11,14 @@ cat > /usr/local/bin/build-cmis-dependency <<'BUILD'
 set -eu
 repo=$1
 tag=$2
+shift 2
 mkdir /tmp/build-src
 curl -fsSL --retry 5 --retry-all-errors --connect-timeout 10 \
     "https://codeload.github.com/$repo/tar.gz/refs/tags/$tag" -o /tmp/dependency.tar.gz
 tar -xzf /tmp/dependency.tar.gz --strip-components=1 -C /tmp/build-src
+for patch in "$@"; do
+    git -C /tmp/build-src apply "$patch"
+done
 cmake -S /tmp/build-src -B /tmp/build-src/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build /tmp/build-src/build --parallel 3
 cmake --install /tmp/build-src/build
@@ -25,14 +29,22 @@ chmod +x /usr/local/bin/build-cmis-dependency
 BUILD_HELPER
 RUN build-cmis-dependency CESNET/libyang v4.2.2
 RUN build-cmis-dependency sysrepo/sysrepo v4.2.10
-RUN build-cmis-dependency CESNET/libnetconf2 v4.1.2
-RUN build-cmis-dependency CESNET/netopeer2 v2.7.0
+COPY patches/libnetconf2-*.patch /tmp/cmis-netconf-patches/
+RUN build-cmis-dependency CESNET/libnetconf2 v4.1.2 \
+    /tmp/cmis-netconf-patches/libnetconf2-receive-limit.patch /tmp/cmis-netconf-patches/libnetconf2-cmis-ssh-watch.patch
+COPY patches/netopeer2-*.patch /tmp/cmis-netconf-patches/
+RUN build-cmis-dependency CESNET/netopeer2 v2.7.0 \
+    /tmp/cmis-netconf-patches/netopeer2-cmis-peer-port.patch /tmp/cmis-netconf-patches/netopeer2-cmis-channel-watch.patch
 
 ENV PATH=/opt/cmis-env/bin:$PATH
 RUN python3 -m venv /opt/cmis-env && \
     pip install --no-cache-dir 'pyang==2.7.1' 'ncclient==0.7.0' 'libyang==4.0.0' && \
     pip install --no-cache-dir --no-deps \
       'sysrepo @ https://codeload.github.com/sysrepo/sysrepo-python/tar.gz/d5c775e3166540c4981b98057f96d01b8f8c6d47'
+COPY patches/sysrepo-python-cmis-peer-port.patch /tmp/cmis-sysrepo-peer-port.patch
+RUN git -C "$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" \
+        apply /tmp/cmis-sysrepo-peer-port.patch \
+    && touch /opt/cmis-env/.netconf-peer-port /opt/cmis-env/.netconf-channel-watch
 
 ARG YANG_MODELS=96d24d44daa1dc61760b5f352487c1bd5d90a6f1
 ENV YANG_DEPS=/yang-deps

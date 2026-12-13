@@ -1,15 +1,19 @@
+import json
 import logging
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from time import monotonic
+from typing import Optional
+from uuid import uuid4
 
+from .audit import REQUEST_ID
 from .backends.base import Address, CmisBackend
 from .backends.mock import MockBackend
 from .errors import CmisError, WriteStatus
 from .handover import Lease, Owner, validate_policy
 from .locking import Slots, locked
 from .mock_host import MockHostManager
-from .policy import Policy
+from .policy import Policy, uint8
 from .rate_limit import RateLimiter
 
 
@@ -17,6 +21,12 @@ from .rate_limit import RateLimiter
 class Actor:
     id: str
     role: str
+
+
+@dataclass(frozen=True)
+class WriteResult:
+    status: WriteStatus
+    post_write_value: Optional[bytes] = None
 
 
 class CmisControlService:
@@ -40,9 +50,14 @@ class CmisControlService:
     def _audit(self, actor, interface, operation, *, page=None, bank=None,
                offset=None, size=None):
         start = self.clock()
-        fields = dict(actor=actor.id, role=actor.role, interface=interface,
-                      operation=operation, slot=None, generation=None, revision=None,
-                      page=page, bank=bank, offset=offset, size=size, transitions=[])
+        request = REQUEST_ID.get()
+        token = REQUEST_ID.set(uuid4().hex) if request == "-" else None
+        known_interface = interface if isinstance(interface, str) and interface in self.slots.by_name else None
+        fields = dict(request_id=REQUEST_ID.get(), actor=actor.id, role=actor.role, interface=known_interface,
+                      operation=operation, slot=None, generation=None, revision=None, insertion=None,
+                      page=page if uint8(page) else None, bank=bank if uint8(bank) else None,
+                      offset=offset if uint8(offset) else None,
+                      size=size if type(size) is int and 0 <= size <= 256 else None, transitions=[])
         outcome, reason = "success", "OK"
         try:
             yield fields
@@ -53,13 +68,16 @@ class CmisControlService:
             outcome, reason = "io-error", "UNEXPECTED"
             raise
         finally:
-            fields.update(outcome=outcome, reason=reason, elapsed=self.clock() - start)
-            self.log.info("CMIS %s %s %s", operation, interface, outcome,
-                          extra={"cmis": fields})
+            try:
+                fields.update(outcome=outcome, reason=reason, elapsed=self.clock() - start)
+                self.log.info("CMIS audit %s", json.dumps(fields, separators=(",", ":")), extra={"cmis": fields})
+            finally:
+                if token is not None:
+                    REQUEST_ID.reset(token)
 
     def _resolve(self, interface, fields):
         slot = self.slots.resolve(interface)
-        fields.update(slot=slot.number, generation=slot.generation, revision=slot.revision)
+        fields.update(interface=interface, slot=slot.number, generation=slot.generation, revision=slot.revision)
         return slot
 
     @staticmethod
@@ -99,29 +117,36 @@ class CmisControlService:
         if self.backend.write(slot, generation, address, data, deadline) != len(data):
             raise CmisError("IO_FAILURE")
 
-    def read(self, actor, interface, page, bank, offset, size=1):
+    def read(self, actor, interface, page, bank, offset, size=1, *, deadline=None):
         with self._audit(actor, interface, "read", page=page, bank=bank,
                          offset=offset, size=size) as fields:
             self._authorize(actor, "operator")
             slot = self._resolve(interface, fields)
             address = Address(page, bank, offset, size)
-            return self._transfer(slot, interface, address, fields)
+            return self._transfer(slot, interface, address, fields, deadline=deadline)
 
     def write(self, actor, interface, page, bank, offset, data):
-        size = len(data) if isinstance(data, bytes) else None
+        return self.write_result(actor, interface, page, bank, offset, data).status
+
+    def write_result(self, actor, interface, page, bank, offset, data, *, deadline=None,
+                     check_admission=None):
+        size = len(data) if type(data) is bytes else None
         try:
             with self._audit(actor, interface, "write", page=page, bank=bank,
                              offset=offset, size=size) as fields:
                 self._authorize(actor, "operator")
                 slot = self._resolve(interface, fields)
                 address = Address(page, bank, offset, size)
-                self._transfer(slot, interface, address, fields, data)
+                verified = self._transfer(slot, interface, address, fields, data, deadline=deadline,
+                                          check_admission=check_admission)
         except CmisError as error:
-            return error.write_status
-        return WriteStatus.SUCCESS
+            return WriteResult(error.write_status)
+        return WriteResult(WriteStatus.SUCCESS, verified)
 
-    def _transfer(self, slot, interface, address, fields, data=None):
-        deadline = self.clock() + self.io_timeout
+    def _transfer(self, slot, interface, address, fields, data=None, *, deadline=None,
+                  check_admission=None):
+        budget = self.clock() + self.io_timeout
+        deadline = budget if deadline is None else min(deadline, budget)
         self.limiter.consume(interface)
         if data is None:
             self._refresh(slot, deadline)
@@ -141,6 +166,8 @@ class CmisControlService:
             try:
                 if data is None:
                     return self._read(slot, generation, address, deadline)
+                if check_admission is not None:
+                    check_admission()
                 self._write(slot, generation, address, data, deadline)
             finally:
                 with slot.state:

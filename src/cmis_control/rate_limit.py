@@ -11,11 +11,14 @@ class RateLimiter:
         self.buckets = {}
         self.lock = Lock()
 
-    def consume(self, interface):
+    def consume(self, *keys):
         with self.lock:
             now = self.clock()
-            tokens, last = self.buckets.get(interface, (self.capacity, now))
-            tokens = min(self.capacity, tokens + (now - last) * self.per_second)
-            if tokens < 1:
-                raise CmisError("RATE_LIMIT")
-            self.buckets[interface] = (tokens - 1, now)
+            updates = {}
+            for key in keys:
+                tokens, last = self.buckets.get(key, (self.capacity, now))
+                tokens = min(self.capacity, tokens + (now - last) * self.per_second)
+                if tokens < 1:
+                    raise CmisError("RATE_LIMIT")
+                updates[key] = (tokens - 1, now)
+            self.buckets.update(updates)

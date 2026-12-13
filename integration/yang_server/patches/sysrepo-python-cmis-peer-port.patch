@@ -1,0 +1,31 @@
+--- a/sysrepo/session.py
++++ b/sysrepo/session.py
+@@ -292,6 +292,17 @@
+         nc_id = ffi.cast("uint32_t *", p_nc_id[0])
+         return nc_id[0]
+ 
++    def get_netconf_peer_port(self):
++        """Return the authenticated test SSH peer port, when supplied by Netopeer2."""
++        if not self.is_implicit or self.get_originator_name() != "netopeer2":
++            return None
++        size = ffi.new("uint32_t *")
++        port = ffi.new("const void **")
++        rc = lib.sr_session_get_orig_data(self.cdata, 2, size, port)
++        if rc != lib.SR_ERR_OK or size[0] != ffi.sizeof("uint32_t"):
++            return None
++        return ffi.cast("const uint32_t *", port[0])[0]
++
+     def get_user(self) -> str:
+         """
+         It can only be called on an implicit sysrepo.Session (i.e., it can only be
+--- a/sysrepo/subscription.py
++++ b/sysrepo/subscription.py
+@@ -501,6 +501,8 @@
+                 "netconf_id": session.get_netconf_id(),
+                 "user": session.get_user(),
+             }
++            if xpath == "/ietf-cmis-control-rpc:cmis-write":
++                extra_info["netconf_peer_port"] = session.get_netconf_peer_port()
+         else:
+             extra_info = {}
+ 

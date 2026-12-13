@@ -1,6 +1,6 @@
 # Level 3 detailed design for SONiC integration
 
-Design revision dated 2026-12-12. Scope is a single ASIC, Revision 04, and a PoC that runs without physical hardware. The design follows [requirements §§6–9, 14, and 17](../prompt.md) and the [implementation plan](implementation-plan.md). Target sources and integration points are pinned in the [upstream analysis](upstream-analysis.md).
+Design revision dated 2026-12-12. Scope is a single ASIC, Revision 04, and a PoC that runs without physical hardware. The design follows the [implementation plan](implementation-plan.md). Target sources and integration points are pinned in the [upstream analysis](upstream-analysis.md).
 
 ## 1. Acceptance and scope
 
@@ -13,7 +13,7 @@ Level 3 demonstrates that an external client can read CMIS data from a virtual m
 | Environment and coexistence | Run real xcvrd in SONiC-VS or a compatible environment. Observe monitoring and control of the same virtual SFP, concurrent reads, and monitoring recovery after removal and reinsertion. |
 | Reproducibility | Pin image digests, commits, patches, initial data, setup, execution, and teardown, then rerun in a fresh environment. |
 
-Passing all four criteria satisfies [Level 3 in requirements §17](../prompt.md). Keep the required external write and control handover demonstrations on the Level 2 mock path. The SONiC path demonstrates verified safe reads. Report the protocol entry point, the boundary between emulation and the real API, and the extent of xcvrd coordination. Report RESTCONF registration, write delegation with real xcvrd, and physical hardware support only when verified.
+Passing all four criteria satisfies the Level 3 acceptance criteria. Keep the required external write and control handover demonstrations on the Level 2 mock path. The SONiC path demonstrates verified safe reads. Report the protocol entry point, the boundary between emulation and the real API, and the extent of xcvrd coordination. Report RESTCONF registration, write delegation with real xcvrd, and physical hardware support only when verified.
 
 ## 2. Design carried forward from Level 2
 

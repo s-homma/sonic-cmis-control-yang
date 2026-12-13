@@ -1,0 +1,91 @@
+--- a/src/main.c
++++ b/src/main.c
+@@ -20,6 +20,9 @@
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <grp.h>
++#include <limits.h>
++#include <stdatomic.h>
++#include <stdlib.h>
+ #include <pwd.h>
+ #include <stdint.h>
+ #include <stdio.h>
+@@ -259,6 +262,69 @@
+     }
+ 
+     ly_temp_log_options(NULL);
++}
++
++/* The writable CMIS test launcher owns this private directory and enables the check. */
++struct cmis_channel_watch {
++    struct nc_session *session;
++    char marker[PATH_MAX];
++    atomic_int finished;
++};
++
++static void *
++cmis_watch_channel(void *data)
++{
++    struct cmis_channel_watch *watch = data;
++
++    while (!atomic_load(&watch->finished)) {
++        if (!nc_cmis_server_ssh_channel_alive(watch->session)) {
++            if (!unlink(watch->marker)) {
++                VRB("CMIS SSH channel closed or unverified (session %u).", nc_session_get_id(watch->session));
++            }
++            break;
++        }
++        np_sleep(5);
++    }
++    return NULL;
++}
++
++static int
++cmis_send_rpc(sr_session_ctx_t *session, struct lyd_node *rpc, struct nc_session *ncs, uint32_t timeout,
++        sr_data_t **output)
++{
++    const char *directory = getenv("CMIS_NETCONF_CHANNEL_DIR");
++    struct cmis_channel_watch watch = {.session = ncs};
++    pthread_t thread;
++    int length, descriptor, rc;
++
++    if (!directory || strcmp(lyd_owner_module(rpc)->name, "ietf-cmis-control-rpc") ||
++            (strcmp(LYD_NAME(rpc), "cmis-write") &&
++            (strcmp(LYD_NAME(rpc), "cmis-read") || !getenv("CMIS_NETCONF_CHANNEL_READ_TEST")))) {
++        return sr_rpc_send_tree(session, rpc, timeout, output);
++    }
++    if (!nc_cmis_server_ssh_channel_alive(ncs)) {
++        return SR_ERR_OPERATION_FAILED;
++    }
++    length = snprintf(watch.marker, sizeof watch.marker, "%s/%ld-%u", directory, (long)getpid(), nc_session_get_id(ncs));
++    if (length < 0 || (size_t)length >= sizeof watch.marker) {
++        return SR_ERR_OPERATION_FAILED;
++    }
++    descriptor = open(watch.marker, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
++    if (descriptor == -1) {
++        return SR_ERR_OPERATION_FAILED;
++    }
++    close(descriptor);
++    atomic_init(&watch.finished, 0);
++    if (pthread_create(&thread, NULL, cmis_watch_channel, &watch)) {
++        unlink(watch.marker);
++        return SR_ERR_OPERATION_FAILED;
++    }
++
++    rc = sr_rpc_send_tree(session, rpc, timeout, output);
++    atomic_store(&watch.finished, 1);
++    pthread_join(thread, NULL);
++    unlink(watch.marker);
++    return rc;
+ }
+ 
+ /**
+@@ -394,7 +460,7 @@
+                 filter_xpath, sub_stream, np2srv.sr_timeout);
+     } else {
+         /* sysrepo RPC, use the default timeout or slightly higher than the configured one */
+-        rc = sr_rpc_send_tree(user_sess->sess, rpc, np2srv.sr_timeout ? np2srv.sr_timeout + 2000 : 0, &output);
++        rc = cmis_send_rpc(user_sess->sess, rpc, ncs, np2srv.sr_timeout ? np2srv.sr_timeout + 2000 : 0, &output);
+         if (rc) {
+             ERR("Failed to send an RPC (%s).", sr_strerror(rc));
+ 

@@ -28,6 +28,35 @@ class Session:
         return self.tree
 
 
+class NetconfChannelMarkerTests(unittest.TestCase):
+    def test_close_and_marker_replacement_invalidate_existing_guard(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from integration.sonic.emulator_server import NetconfFrontend
+
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            marker = directory / "123-27"
+            frontend = NetconfFrontend(directory / "pid", None, channel_directory=directory)
+            with patch.object(frontend, "identity", return_value=(123, 1)), \
+                    patch("integration.sonic.emulator_server.session_inode", return_value="42"):
+                with self.assertRaisesRegex(CmisError, "IO_FAILURE"):
+                    frontend.session_guard(32100, 27)
+                marker.touch(mode=0o600)
+                guard = frontend.session_guard(32100, 27)
+                guard()
+
+                marker.rename(directory / "previous")
+                with self.assertRaisesRegex(CmisError, "IO_FAILURE"):
+                    guard()
+                marker.touch(mode=0o600)
+                with self.assertRaisesRegex(CmisError, "IO_FAILURE"):
+                    guard()
+                frontend.session_guard(32100, 27)()
+
+
 class AdapterTests(unittest.TestCase):
     def setUp(self):
         self.service = create_mock_service()

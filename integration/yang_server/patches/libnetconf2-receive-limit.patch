@@ -1,0 +1,130 @@
+--- a/src/io.c
++++ b/src/io.c
+@@ -46,6 +46,9 @@
+ 
+ #endif /* NC_ENABLED_SSH_TLS */
+ 
++/* The PoC server accepts at most 64 KiB of XML per inbound message. */
++#define NC_POC_MESSAGE_MAX (64 * 1024)
++
+ const char *nc_msgtype2str[] = {
+     "error",
+     "would block",
+@@ -173,11 +176,20 @@
+     return (ssize_t)readd;
+ }
+ 
++static void
++nc_read_limit_error(struct nc_session *session)
++{
++    ERR(session, "NETCONF receive limit exceeded.");
++    session->status = NC_STATUS_INVALID;
++    session->term_reason = NC_SESSION_TERM_OTHER;
++}
++
+ /**
+  * @brief Read data until a specific characters sequence is found.
+  *
+  * @param[in] session Session to read from.
+  * @param[in] endtag End tag to match, no characters read after that.
++ * @param[in] max_chars Maximum characters including the end tag.
+  * @param[in] inact_timeout Inactive timeout to use.
+  * @param[in] ts_act_timeout Active timeout to use.
+  * @param[in,out] buf Buffer for read data, may be NULL.
+@@ -186,8 +198,8 @@
+  * @return -1 on error.
+  */
+ static int
+-nc_read_until(struct nc_session *session, const char *endtag, uint32_t inact_timeout, struct timespec *ts_act_timeout,
+-        char **buf, uint32_t *buf_size)
++nc_read_until(struct nc_session *session, const char *endtag, int max_chars, uint32_t inact_timeout,
++        struct timespec *ts_act_timeout, char **buf, uint32_t *buf_size)
+ {
+     char *local_buf = NULL;
+     int r, len, i, matched = 0, count = 0;
+@@ -203,9 +215,18 @@
+ 
+     len = strlen(endtag);
+     do {
++        if (len - matched > max_chars - count) {
++            nc_read_limit_error(session);
++            count = -1;
++            goto cleanup;
++        }
++
+         /* resize buffer if needed */
+         if ((count + (len - matched)) > (signed)*buf_size) {
+             *buf_size += NC_READ_BUF_SIZE_STEP;
++            if (*buf_size > (uint32_t)max_chars) {
++                *buf_size = max_chars;
++            }
+             *buf = nc_realloc(*buf, (*buf_size + 1) * sizeof **buf);
+             NC_CHECK_ERRMEM_GOTO(!*buf, count = -1, cleanup);
+         }
+@@ -243,8 +264,9 @@
+ int
+ nc_read_msg_io(struct nc_session *session, int io_timeout, int passing_io_lock, char **buf, uint32_t *buf_len)
+ {
+-    int ret = -1, r, io_locked = 0, chunk_len, buf_used = 0;
+-    char *frame_size_buf = NULL;
++    int ret = -1, r, io_locked = 0, buf_used = 0, message_limit;
++    unsigned long chunk_len;
++    char *frame_size_buf = NULL, *chunk_end;
+     uint32_t inact_timeout, frame_buf_len;
+     struct timespec ts_act_timeout;
+ 
+@@ -270,10 +292,13 @@
+         io_locked = 1;
+     }
+ 
++    message_limit = session->side == NC_SERVER ? NC_POC_MESSAGE_MAX : INT_MAX - NC_VERSION_10_ENDTAG_LEN - 1;
++
+     /* read the message */
+     switch (session->version) {
+     case NC_PROT_VERSION_10:
+-        r = nc_read_until(session, NC_VERSION_10_ENDTAG, inact_timeout, &ts_act_timeout, buf, buf_len);
++        r = nc_read_until(session, NC_VERSION_10_ENDTAG, message_limit + NC_VERSION_10_ENDTAG_LEN,
++                inact_timeout, &ts_act_timeout, buf, buf_len);
+         if (r == -1) {
+             ret = r;
+             goto cleanup;
+@@ -290,12 +315,12 @@
+         NC_CHECK_ERRMEM_GOTO(!frame_size_buf, ret = -1, cleanup);
+ 
+         while (1) {
+-            r = nc_read_until(session, "\n#", inact_timeout, &ts_act_timeout, NULL, NULL);
++            r = nc_read_until(session, "\n#", 2, inact_timeout, &ts_act_timeout, NULL, NULL);
+             if (r == -1) {
+                 ret = r;
+                 goto cleanup;
+             }
+-            r = nc_read_until(session, "\n", inact_timeout, &ts_act_timeout, &frame_size_buf, &frame_buf_len);
++            r = nc_read_until(session, "\n", 11, inact_timeout, &ts_act_timeout, &frame_size_buf, &frame_buf_len);
+             if (r == -1) {
+                 ret = r;
+                 goto cleanup;
+@@ -312,15 +337,21 @@
+             }
+ 
+             /* convert string to the size of the following chunk */
+-            chunk_len = strtoul(frame_size_buf, NULL, 10);
+-            if (!chunk_len) {
++            chunk_len = strtoul(frame_size_buf, &chunk_end, 10);
++            if (frame_size_buf[0] < '1' || frame_size_buf[0] > '9' || *chunk_end != '\n') {
+                 ERR(session, "Invalid frame chunk size detected, fatal error.");
+                 ret = -2;
++                goto cleanup;
++            }
++
++            if (chunk_len > (unsigned long)(message_limit - buf_used)) {
++                nc_read_limit_error(session);
++                ret = -1;
+                 goto cleanup;
+             }
+ 
+             /* now we have size of next chunk, prepare a buffer large enough */
+-            if ((signed)*buf_len < buf_used + chunk_len + 1) {
++            if (*buf_len < buf_used + chunk_len + 1) {
+                 *buf_len = buf_used + chunk_len + 1;
+                 *buf = nc_realloc(*buf, *buf_len);
+                 NC_CHECK_ERRMEM_GOTO(!*buf, ret = -1, cleanup);

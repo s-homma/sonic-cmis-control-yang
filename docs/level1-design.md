@@ -1,6 +1,6 @@
 # Level 1 detailed design for the CMIS Control Service and mock
 
-This design covers [Phase 1 of the implementation plan](implementation-plan.md) and [requirements §§6–12 and 17](../prompt.md). The pytest acceptance scenario shows that a Python caller can modify Ethernet0's fictional DSP settings only during delegation and that all banks return to the host settings when control is returned.
+This design covers [Phase 1 of the implementation plan](implementation-plan.md). The pytest acceptance scenario shows that a Python caller can modify Ethernet0's fictional DSP settings only during delegation and that all banks return to the host settings when control is returned.
 
 ## 1. Runtime and responsibilities
 

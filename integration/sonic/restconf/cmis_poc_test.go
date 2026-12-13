@@ -2,9 +2,13 @@
 package translib
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -22,15 +26,75 @@ func TestCmisPaths(t *testing.T) {
 	}
 }
 
+func TestCmisRPCInputRejectsDuplicateEnvelope(t *testing.T) {
+	if _, ok := cmisRPCInput([]byte(`{"input":{}}`)); !ok {
+		t.Fatal("valid input was rejected")
+	}
+	for _, body := range []string{
+		`{"input":{},"input":{}}`, `{"input":{}, "ietf-cmis-control-rpc:input":{}}`,
+		`{"input":{}}{}`, `[]`,
+	} {
+		if _, ok := cmisRPCInput([]byte(body)); ok {
+			t.Fatalf("accepted invalid body %s", body)
+		}
+	}
+}
+
+func TestCmisManagementUsesReservedSocket(t *testing.T) {
+	directory := t.TempDir()
+	start := func(name string) string {
+		t.Helper()
+		path := filepath.Join(directory, name+".sock")
+		server, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { server.Close() })
+		go func() {
+			conn, err := server.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			var request json.RawMessage
+			if json.NewDecoder(conn).Decode(&request) == nil {
+				json.NewEncoder(conn).Encode(map[string]interface{}{
+					"output": map[string]string{"listener": name}, "status": 200,
+				})
+			}
+		}()
+		return path
+	}
+	t.Setenv("CMIS_POC_RPC_SOCKET", start("ordinary"))
+	t.Setenv("CMIS_POC_MANAGEMENT_SOCKET", start("management"))
+	t.Setenv("CMIS_POC_BRIDGE_UID", strconv.Itoa(os.Geteuid()))
+	path := "/ietf-interfaces:interfaces/interface=Ethernet0/ietf-cmis-control:cmis-control"
+	status, _, err := CmisPocData(context.Background(), "cmis-admin", "DELETE", path+"/default-policy", "", nil)
+	if status != http.StatusOK || err != nil {
+		t.Fatalf("Configuration request: status %d, error %v", status, err)
+	}
+	status, output, err := CmisPocData(context.Background(), "cmis-admin", "GET", path, "", nil)
+	if status != http.StatusOK || err != nil || string(output) != `{"listener":"ordinary"}` {
+		t.Fatalf("Read request: status %d, output %s, error %v", status, output, err)
+	}
+}
+
 func TestCmisConfigBridge(t *testing.T) {
 	if os.Getenv("CMIS_POC_RPC_SOCKET") == "" {
 		t.Skip("requires isolated CMIS bridge and CONFIG_DB")
 	}
 	uri := "/ietf-interfaces:interfaces/interface[name=Ethernet0]/ietf-cmis-control:cmis-control"
 	page := uri + "/remote-read-allowed-pages[page-num=176]"
+	t.Run("reject unexpected bridge uid", func(t *testing.T) {
+		t.Setenv("CMIS_POC_BRIDGE_UID", strconv.Itoa(os.Geteuid()+1))
+		status, _, err := CmisPocData(context.Background(), "cmis-admin", "GET", uri, "", nil)
+		if status != http.StatusBadGateway || err == nil {
+			t.Fatalf("unexpected bridge identity was not rejected: %d %v", status, err)
+		}
+	})
 	data := func(user, method, path, payload string, expected int) []byte {
 		t.Helper()
-		status, body, err := CmisPocData(user, method, path, "", []byte(payload))
+		status, body, err := CmisPocData(context.Background(), user, method, path, "", []byte(payload))
 		if status != expected || (err != nil) != (expected >= 400) {
 			t.Fatalf("%s %s: status %d, body %s, error %v", method, path, status, body, err)
 		}

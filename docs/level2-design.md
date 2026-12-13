@@ -1,6 +1,6 @@
 # Level 2 detailed design for CMIS control over YANG
 
-Design revision dated 2026-12-12. This covers Phase 2 of the [implementation plan](implementation-plan.md). To pass Level 2, load the Revision 04 model on a real server and complete the five scenarios in [requirements §11](../prompt.md) by editing the datastore and calling both RPCs from an authenticated external client. Use the Level 1 mock as the transfer target.
+Design revision dated 2026-12-12. This covers Phase 2 of the [implementation plan](implementation-plan.md). To pass Level 2, load the Revision 04 model on a real server and complete the five scenarios in section 6 below by editing the datastore and calling both RPCs from an authenticated external client. Use the Level 1 mock as the transfer target.
 
 ## 1. Choose an integration path
 

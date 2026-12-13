@@ -76,3 +76,52 @@ docker run --rm --network none -v "$PWD:/workspace:ro" \
   -e CMIS_PLATFORM_COMMON=/sonic/platform-common -e CMIS_PY_COMMON=/sonic/py-common \
   cmis-sonic-restconf:pi /workspace/integration/sonic/restconf/run.sh
 ```
+
+## 5. Run the writable emulator
+
+The writable runner allocates a fresh fixture on Linux tmpfs, verifies the Platform API source hashes and confines controller writes to two settings bytes per bank on the fictional B0h page. The service and host use the same lock files. The level 3 commands above continue to use the existing read-only service.
+
+Run the API-only demo with the pinned Python paths from section 1. It checks unauthorized write denial, independent writes to both banks, host suppression and resumption, and recovery from a bank 1 restoration failure.
+
+```sh
+python3 -m integration.sonic.emulator_demo
+```
+
+Use the compatibility container and mounts in section 3 to launch the same demo with actual xcvrd. Replace the command's last argument with `/workspace/integration/sonic/coexistence/run.sh --handover`. For the Netopeer2 emulator test use `--netconf-emulator` instead. Both launchers wait for the daemon to publish CMIS inventory and check the guarded chassis and physical lock from within the xcvrd process before delegating.
+
+For RESTCONF, build the Management Framework image as in section 4 and use it as the base for a combined compatibility image.
+
+```sh
+docker build -t cmis-sonic-compat-restconf:pi \
+  --build-arg CMIS_BASE_IMAGE=cmis-sonic-restconf:pi integration/sonic/coexistence
+```
+
+Use that image with the mounts from section 3, and pass `--restconf-emulator` to the coexistence launcher. Run the modes in separate disposable containers with no hardware mappings or published ports. Both protocol clients assert successful writes and read-back on both banks and verify restoration after return. See the [test record](../../docs/test-results.md#level-4-implementation-verification) for which modes have runtime evidence.
+
+With the same images and mounts, pass `--netconf-policy-parity` or `--restconf-policy-parity` to the coexistence launcher to repeat the real protocol commit and abort checks. They check the persisted policy, both bank values, operator access and Platform API call counts. The NETCONF check uses a test-only Sysrepo subscriber, and RESTCONF uses a transaction conflict on the private Redis instance. [Parity results](../../docs/test-results.md#netconf-and-restconf-policy-commit-and-abort)
+
+The `--netconf-guard-audit` and `--restconf-guard-audit` modes check allowed and protected ranges, the protocol error response for an unadvertised bank, and correlation between structured service records and Platform API calls. [Guard and audit results](../../docs/test-results.md#write-guard-error-responses-and-audit-correlation)
+
+The emulator bench command uses the same pinned Python paths. It writes one JSONL row per offered request after warmup and a final summary. For example, offer 100 requests per second with four clients on one slot.
+
+```sh
+python3 -m integration.sonic.emulator_benchmark --slots 1 --clients 4 --rate 100 \
+  --output limited.jsonl
+python3 -m integration.sonic.emulator_benchmark --slots 1 --clients 4 --rate 100 \
+  --without-rate-limit --output unlimited.jsonl
+```
+
+### Reproduce the handover and restart checks
+
+From an ARM64 Linux checkout, `make dependencies` fetches the pinned sources into a new build directory. `make build` builds the images. Those two steps may need network access. The following demo targets run in separate disposable containers with no network and read-only source mounts.
+
+```sh
+make demo-handover
+make demo-netconf
+make demo-restconf
+make test-failures
+```
+
+Reuse existing source trees with `PLATFORM_COMMON`, `SONIC_PY_COMMON` and `SONIC_XCVRD`. Existing images can be selected with `NETCONF_IMAGE` and `RESTCONF_COEX_IMAGE`. Set `DOCKER='sudo docker'` if Docker needs interactive authentication. Run `make test` for Python discovery.
+
+The restart scenarios keep the private virtual EEPROM alive while replacing the control process. They check the bank values before administrative release and the verified defaults after it. The RESTCONF variants also exercise frontend and xcvrd replacement. The xcvrd loss scenario pauses supervision during fault injection so the original worker can demonstrate write denial while xcvrd is down. Resuming supervision triggers the normal recovery of both processes and the DOM freshness checks. A committed allowlist remains visible after recovery while its write permission is suspended. A subsequent delegation requires an explicit administrator operation.

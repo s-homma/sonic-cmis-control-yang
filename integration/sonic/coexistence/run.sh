@@ -54,7 +54,6 @@ for attempt in $(seq 1 20); do
     sleep 0.1
 done
 redis-cli -s /run/redis/redis.sock ping | grep -q PONG
-python3 -m integration.sonic.fixture "$CMIS_VIRTUAL_ROOT" init
 redis-cli -n 4 HSET 'DEVICE_METADATA|localhost' platform x86_64-kvm_x86_64-r0 hwsku Force10-S6000 asic_type vs >/dev/null
 redis-cli -n 4 HSET 'PORT|Ethernet0' index 1 alias Ethernet0 lanes 1,2,3,4 speed 100000 admin_status up >/dev/null
 redis-cli -n 4 HSET 'PORT|Ethernet4' index 2 alias Ethernet4 lanes 5,6,7,8 speed 100000 admin_status up >/dev/null
@@ -71,6 +70,27 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
 syslog=$!
 for attempt in $(seq 1 20); do test -S /dev/log && break; kill -0 "$syslog"; sleep .1; done
 test -S /dev/log
+case "${1:-}" in
+    --handover) python3 -m integration.sonic.emulator_demo --xcvrd; exit ;;
+    --netconf-emulator) /workspace/integration/yang_server/container-demo.sh --emulator; exit ;;
+    --netconf-policy-parity) /workspace/integration/yang_server/container-demo.sh --emulator --policy-parity; exit ;;
+    --netconf-guard-audit) /workspace/integration/yang_server/container-demo.sh --emulator --guard-audit; exit ;;
+    --netconf-receive-limit) /workspace/integration/yang_server/container-demo.sh --receive-limit; exit ;;
+    --restconf-emulator) /workspace/integration/sonic/restconf/run.sh --emulator; exit ;;
+    --restconf-policy-parity) /workspace/integration/sonic/restconf/run.sh --emulator --policy-parity; exit ;;
+    --restconf-guard-audit) /workspace/integration/sonic/restconf/run.sh --emulator --guard-audit; exit ;;
+    --netconf-restart) /workspace/integration/yang_server/container-demo.sh --emulator --restart; exit ;;
+    --netconf-tcp-disconnect) /workspace/integration/yang_server/container-demo.sh --emulator --tcp-disconnect; exit ;;
+    --netconf-frontend-restart) /workspace/integration/yang_server/container-demo.sh --emulator --frontend-restart; exit ;;
+    --restconf-restart) /workspace/integration/sonic/restconf/run.sh --emulator --restart; exit ;;
+    --restconf-frontend-restart) /workspace/integration/sonic/restconf/run.sh --emulator --frontend-restart; exit ;;
+    --restconf-https-disconnect) /workspace/integration/sonic/restconf/run.sh --emulator --https-disconnect; exit ;;
+    --restconf-host-restart) /workspace/integration/sonic/restconf/run.sh --emulator --host-restart; exit ;;
+    --restconf-host-loss) /workspace/integration/sonic/restconf/run.sh --emulator --host-loss; exit ;;
+    --restconf-topology-change) /workspace/integration/sonic/restconf/run.sh --emulator --topology-change; exit ;;
+    --restconf-breakout-change) /workspace/integration/sonic/restconf/run.sh --emulator --breakout-change; exit ;;
+esac
+python3 -m integration.sonic.fixture "$CMIS_VIRTUAL_ROOT" init
 python3 -m integration.sonic.coexistence.port_schema --dom_update_interval 1 "$@" > "$runtime/xcvrd.log" 2>&1 &
 xcvrd=$!
 python3 -m integration.sonic.coexistence.observer "$xcvrd"

@@ -7,5 +7,15 @@ __pycache__/
 build/
 dist/
 
-# Local archive of the original Japanese documentation
+# Local Japanese documentation and reports
 /docs-ja/
+/reports-ja/
+*.ja.md
+*-ja.md
+*_ja.md
+
+# Local agent instructions and prompts
+AGENT.md
+AGENTS.md
+!/AGENTS.md
+prompt*.md

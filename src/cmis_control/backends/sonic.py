@@ -2,17 +2,17 @@
 
 import logging
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
-from contextvars import ContextVar, copy_context
+from contextvars import copy_context
 from dataclasses import dataclass
 from threading import Lock
 from time import monotonic
 
+from ..audit import REQUEST_ID
 from ..errors import CmisError
 from .base import ModuleInfo, Region
 
 LOG = logging.getLogger(__name__)
 ABSENT = ModuleInfo(False, False, None)
-REQUEST_ID = ContextVar("cmis_request_id", default="-")
 
 
 @dataclass(frozen=True)

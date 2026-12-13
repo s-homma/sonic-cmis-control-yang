@@ -1,0 +1,11 @@
+# Build only the RESTCONF overlay from the repository-root context.
+**
+!yang/
+!yang/*.yang
+!integration/
+!integration/sonic/
+!integration/sonic/patches/
+!integration/sonic/patches/*.patch
+!integration/sonic/restconf/
+!integration/sonic/restconf/Dockerfile
+!integration/sonic/restconf/cmis_poc.go

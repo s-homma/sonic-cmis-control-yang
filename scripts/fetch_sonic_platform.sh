@@ -1,7 +1,11 @@
 #!/bin/sh
-# Populate a new dependency directory with the two pinned SONiC Python packages.
+# Populate a new dependency directory with pinned SONiC sources.
 set -eu
-: "${1:?Usage: fetch_sonic_platform.sh <new-directory>}"
+: "${1:?Usage: fetch_sonic_platform.sh <new-directory> [--with-xcvrd]}"
+if [ "$#" -gt 2 ] || { [ "$#" -eq 2 ] && [ "$2" != "--with-xcvrd" ]; }; then
+    printf '%s\n' 'Usage: fetch_sonic_platform.sh <new-directory> [--with-xcvrd]' >&2
+    exit 2
+fi
 mkdir "$1"
 workspace=$(cd "$1" && pwd)
 
@@ -28,3 +32,8 @@ checkout "$workspace/platform-common" https://github.com/sonic-net/sonic-platfor
     910b38bc5d94eb3475cd670a42a0f95250bdc184
 checkout "$workspace/buildimage" https://github.com/sonic-net/sonic-buildimage.git \
     b67580123d8af1b24b1ea4bf7fa5a464104316e2 src/sonic-py-common
+
+if [ "${2:-}" = "--with-xcvrd" ]; then
+    checkout "$workspace/platform-daemons" https://github.com/sonic-net/sonic-platform-daemons.git \
+        d1411ff309c2ba1c97059f5712332b67dd12fdbc sonic-xcvrd
+fi

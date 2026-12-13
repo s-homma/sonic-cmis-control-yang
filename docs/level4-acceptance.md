@@ -1,0 +1,39 @@
+# Level 4 acceptance review
+
+Reviewed on 2026-12-13 against the [Level 4 acceptance sequence](level4-design.md#acceptance-sequence). **Decision: partially achieved.** The Raspberry Pi compatibility environment demonstrated emulator writes, delegation and return on both wire protocols, xcvrd write suppression, continued monitoring and both-bank restoration. Full acceptance remains open for the cases below. The review covers the pinned SONiC optoe path, one private fixture per run and synthetic EEPROM data.
+
+## Acceptance evidence
+
+| Criterion | Result | Evidence and remaining scope |
+|---|---|---|
+| L4-REG | Passed on the reviewed ARM64 source snapshot. | The Pi passed 12 unit tests, 53 integration tests, four Go checks, YANG validation and all 12 Docker scenarios. Docker covered the Level 1–3 mock and read-only baselines, actual xcvrd handover, both writable protocols, policy parity, guards and audit. The Go tests used the current translib overlay with minimal type declarations and an actual read-only bridge and private Redis. [Acceptance checkpoint](test-results.md#level-4-acceptance-checkpoint) |
+| L4-API | Verified for the exercised fixture ranges. | Pinned upstream calls verified offsets 128 and 129 and two-byte transfers. The component suite compared whole images for the exercised mutations and checked the other slot before writing to it. The wire check matched four positive calls to exact offsets and saw zero calls on eight denials per protocol. The complete two-slot, two-bank range matrix and all profile variants lack equivalent evidence. [Platform API results](test-results.md#level-4-implementation-verification) · [Guard results](test-results.md#write-guard-error-responses-and-audit-correlation) |
+| L4-HOST | Verified for the compatibility xcvrd probe and DOM monitoring. | Real xcvrd exercised the common SFP write gate before, during and after delegation. The probes were blocked during delegation. STATE_DB continued to get fresh temperatures. The follow-up replaced xcvrd while retaining the controller and verified administrative return. Broader standard-page traffic has separate coverage needs. [xcvrd handover](test-results.md#level-4-pi-docker-checks) · [Independent host recovery](test-results.md#independent-host-recovery-and-netconf-tcp-disconnect) |
+| L4-RC / L4-NC | Verified for a single logical port and two banks. | The two protocols agreed on committed policy, access, both-bank values, commit and confirmed abort. The checks exercised both defaults, a read allowlist and write precedence. Role and restart checks ran separately. Alias and multiport commit and abort parity over real SSH and HTTPS remain open. [Protocol parity](test-results.md#netconf-and-restconf-policy-commit-and-abort) · [Restart tests](test-results.md#pi-restart-verification-2026-12-13) |
+| L4-TXN / L4-FAULT | Partial. | Both-bank restore failure, controller death, transport loss, topology races and uncertain outcomes have scoped evidence. The fault table below identifies remaining combinations. [Fault plan](failure-recovery-design.md) |
+| L4-SEC | Partial. | The write path is restricted to the verified tmpfs fixture and the isolated containers expose no physical writer. Scope, error mapping and log correlation passed on both protocols. Remaining work includes independent isolation and audit review, alternate driver checks using doubles, and broader format and load coverage. Physical transceiver writes remain prohibited. [Security review](security-review.md) · [Guard and audit results](test-results.md#write-guard-error-responses-and-audit-correlation) |
+
+## Fault coverage
+
+The named Python cases ran during the current Pi acceptance checkpoint. Wire results apply to the image and source snapshot recorded in each report.
+
+| ID | Observed | Remaining scope |
+|---|---|---|
+| F01 | `test_failed_second_slot_prepare_resumes_host_on_both_slots`, `test_abort_add_and_reject_protected_batch` and shared gate checks covered second-slot failure and protected entries. | Real multiport policy behavior at both frontends. |
+| F02 | `test_ticket_cannot_cross_redelegation_or_replacement` and the RESTCONF management queue test verified stale-ticket rejection and that queued writes stay closed after return. | Sustained real-protocol contention with aliases. |
+| F03 | Real Sysrepo ABORT and Redis WATCH conflict produced the same confirmed-abort results for one port. Component cases covered compensation failure, duplicate completion and missing DONE. [Protocol parity](test-results.md#netconf-and-restconf-policy-commit-and-abort) | The same permutations across multiple affected ports over both protocols. |
+| F04 | `test_restore_failure_requires_successful_retry` checked both failing banks and retry. The xcvrd handover exercised the bank 1 case. | Complete wire coverage for both bank failure positions. |
+| F05 | `test_wrong_writer_result_and_partial_effect` and `test_late_write_quarantines_both_banks_and_preserves_restore` checked writer return values, uncertain effects and deadlines. [Transport results](test-results.md#independent-host-recovery-and-netconf-tcp-disconnect) | A real SSH channel-only close during a live write. The channel watcher was verified during a read, and write cancellation was verified with a simulated notification. |
+| F06 | A killed control process released the original lock. The Redis path exercised process death after each bank and after a committed removal. [Bank restore recovery](test-results.md#controller-death-during-bank-restoration) | Process death during the corresponding live NETCONF configuration edit. Recovery evidence assumes a surviving supervisor and tmpfs. |
+| F07 | The controller, Netopeer2, RESTCONF frontend and xcvrd were replaced in separate runs. The independent xcvrd replacement retained the controller and recovered DOM. [Independent recovery](test-results.md#independent-host-recovery-and-netconf-tcp-disconnect) | Broader combined fault cases. |
+| F08 | Redis WATCH conflict, simulated errors before and after EXEC, and actual bridge disconnects were checked. [Redis and bridge evidence](test-results.md#redis-commit-and-final-regression) | Additional real datastore outages around policy commit. |
+| F09 | Same-serial and same-revision replacement, virtual remap and split, and five in-flight timing cases passed. [In-flight topology results](test-results.md#in-flight-port-topology-changes) | Brief changes outside WATCH and observation windows. Full SONiC-VS topology and lane traffic are recorded separately. |
+| F10 | `test_flock_timeout_contains_write_and_process_exit_releases_lock`, `test_missing_or_corrupt_gate_blocks_only_its_slot` and `test_safety_inhibit_requires_clearance_before_restoration` verified containment and recovery. | Integration with an actual safety event source. The current safety action is a trusted virtual probe. |
+| F11 | `test_second_authority_and_missing_decision_are_denied` and `test_controller_death_before_group_publication_keeps_both_slots_closed` verified rejected ownership and partial publication. | End-to-end multiport publication across frontend replacement. |
+
+## Remaining acceptance work
+
+1. Close the live write cancellation, restore interruption and multiport protocol gaps in the fault table. Available SSH evidence covers a real channel close during a read and an injected close notification during a write.
+2. Complete the remaining range and profile matrix, sustained wire contention, independent fixture and audit review, and boundary error-format checks. Review the scope of events handled before service dispatch and attach evidence for each open [security case](security-review.md#follow-up-evidence).
+
+Clean third-party reproduction and the publication review are tracked in the [release checklist](release-checklist.md). Full SONiC-VS and physical hardware have separate validation scopes.

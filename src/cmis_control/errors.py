@@ -17,6 +17,6 @@ class CmisError(Exception):
     def write_status(self) -> WriteStatus:
         if self.reason in {"INVALID_RANGE", "UNKNOWN_INTERFACE", "UNSUPPORTED_ADDRESS"}:
             return WriteStatus.INVALID_PARAMS
-        if self.reason in {"ABSENT", "STALE_MODULE", "TIMEOUT", "IO_FAILURE"}:
+        if self.reason in {"ABSENT", "STALE_MODULE", "TIMEOUT", "IO_FAILURE", "WRITE_UNCERTAIN"}:
             return WriteStatus.IO_ERROR
         return WriteStatus.NOT_PERMITTED

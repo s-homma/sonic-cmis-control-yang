@@ -66,3 +66,143 @@
 
 - Updated the README to describe the reference implementation goal and the objectives of Levels 1–5. The original plan and designs cover Levels 1–3. Levels 4 and 5 are planned.
 - Verified the README Python example and internal links. All 12 local unit tests passed.
+
+## 2026-12-12–13 — Level 4 design, checkpoint 1 of 4
+
+- Phase 0 audit and baseline recorded in [test results](test-results.md#level-4-design-baseline). Traced RESTCONF, NETCONF and host calls, including the scope of flock. Added [architecture](architecture.md), [Level 4 contracts](level4-design.md), [xcvrd analysis](xcvrd-access-analysis.md) and [handover design](control-handover-design.md). No implementation or YANG changes.
+- Ran `python3 -m unittest discover -s tests/unit -v` and `python3 -m unittest discover -s tests/integration -v` with appropriate source paths. Mac 12 + 8 passed, eight skipped. Pi 12 + 16 passed with no skips. Pi pyang validation and three local git apply --check runs passed. A temporary virtual-file API probe verified both bank offsets and exposed a true return for an undersized buffer.
+- Docker required interactive authentication on the Pi. Container, protocol and daemon reruns remain open. Level 3 is still the last verified milestone. Next design checkpoint covers recovery and security, followed by Level 5 planning and documentation validation.
+
+## 2026-12-13 — Level 4 design, checkpoint 2 of 4
+
+- Added [failure recovery](failure-recovery-design.md) and [security review](security-review.md). Defined restart records, authority-specific reconciliation, two-bank compensation, eleven fault groups and nine security checks. A stale desired grant never suffices to reopen access.
+- Reviewed against the Phase 0 API result and existing transaction callbacks. No new fault or security scenario was executed. These are design targets for Phases 2–4. Next checkpoint covers Level 5 and the initial Revision 04 matrix.
+
+## 2026-12-13 — Level 4–5 design, checkpoint 3 of 4
+
+- Added [Level 5 design](level5-design.md), [initial requirements matrix](requirements-matrix.md) and [future hardware plan](hardware-validation-plan.md). Mapped representative load conditions, lane and VS evidence, Revision 04 coverage, future revision topics and the six-step demo. Compared the pinned draft with the existing modules and IETF 127 slide 5.
+- Performance measurements, lane emulation, a full VS run, final specification review, release artifacts and hardware tests were not performed. The matrix distinguishes mock verification from SONiC gaps. Next checkpoint verifies navigation, links, hashes, tests and scope.
+
+## 2026-12-13 — Design checkpoint 4 of 4
+
+- Linked the design from README.md and implementation-plan.md. Added a [restart sequence](level4-design.md#implementation-increments-and-restart-points) by file and test boundary. The design scope is complete. Level 4 implementation and acceptance remain open.
+- Reran local unittest discovery on macOS arm64. Unit 12 passed. Integration eight passed and eight skipped for Linux Redis and SONiC dependencies. No failures. Checked local Markdown links and anchors, new table widths, matrix paths and status vocabulary, both original module hashes and git diff --check. The working changes are documentation only.
+- Next implementation increment is 1a. Create a separate versioned virtual profile and test refusal of unverified targets before enabling any writer. Repeat the container regressions when Docker authentication is available. Keep the existing read-only integration and mock suites intact.
+
+## Level 4 implementation checkpoint 1 — verified fixture and Platform API
+
+- Added a Linux tmpfs fixture with a new run identity, pinned SONiC writer and converter hashes, and descriptor-scoped virtual SFP access. Direct unscoped writes and optoe sysfs helpers are denied. The backend restricts the two B0h setting bytes in each bank and requires an exact read-back after a true upstream return.
+- On the authorized Pi, ran both Python discovery commands with the pinned SONiC sources and a private Redis socket. Unit 12 passed, integration 22 passed, no skips. Six new cases covered both banks and two slots, invalid ranges, replacement, symlink/hard link/inode substitution, unexpected API results, partial effects and an unverified platform source. A prior test transfer omitted the scripts directory, which prevented importing the draft extraction tests. The complete rerun included it.
+- Starting implementation of the service lease and configuration preparation, abort and return paths. The standalone API tests use no external server or xcvrd.
+
+## Level 4 implementation checkpoint 2 — handover, host gate and adapters
+
+- Added the emulator service, two-bank restore and abort compensation, shared slot gate and group decision records. Connected the Unix-socket bridge to Redis policy edits and exercised the Sysrepo adapter using simulated change, done and abort notifications. An actual host-side SFP in a separate test process saw the same gate as the service.
+- Pi device-free runs passed 12 unit and 30 integration cases with no skips. The standalone emulator demo passed initial denial, host suppression, two bank writes, return, bank 1 failure and administrative retry. The existing Pi Docker daemon still requires interactive authentication.
+- The compatibility launcher now has an xcvrd handover demo option. Its real daemon path and the complete HTTPS and SSH stacks remain unexecuted. Phase 4 failure coverage is in progress. The default public launchers still use the existing mock and read-only service modes.
+
+## Level 4–5 implementation checkpoint 3 — validation and acceptance gaps
+
+- Added the guarded xcvrd launcher, separate HTTPS and SSH emulator test commands, safety inhibit coverage, delayed-write containment and Redis lost-commit-response recovery. Added a service benchmark, preliminary performance results, IETF status and feedback drafts, a YANG constraint syntax experiment and the release checklist.
+- On the Pi, passed 12 unit and 32 integration cases, the standalone emulator demo and two Go checks against the read-only bridge with minimal translib declarations. Validated both original modules, the deviation and the isolated proposal copies with pyang 2.7.1. Mac regression discovery passed 12 unit and eight integration cases, with 24 integration skips due to Linux and SONiC dependencies. Python compilation and shell syntax checks passed.
+- Ran single-slot 60-second mixed measurements and short 8-, 32- and 64-slot checks. Transferred the raw files into an ignored local report directory and verified the hashes. [Performance results](performance-evaluation.md)
+- Implemented executable container paths for real xcvrd and authenticated emulator write demos. They remain unexecuted because Pi Docker access requires interactive authentication. Also open are complete restart and topology recovery, the remaining failure and security cases, full lane and VS behavior, shared-bus and wire-protocol benchmarks, and clean release reproduction. Level 4 and Level 5 acceptance remains open.
+- Final rerun after descriptor hardening used Linux O_PATH to inspect type and identity before reopening the file. Pi discovery passed all 12 unit tests in 0.075 s and all 32 integration tests in 1.194 s at unittest timer precision. The standalone demo passed again. No new tests were skipped on the Pi.
+
+
+## 2026-12-13 — Pi Docker verification and regression
+
+- The operator ran the prepared Level 4 script. Both ARM64 image builds and all three runtime scenarios passed. Retrieved and verified the primary logs and matched all 63 source inputs to the local snapshot. Recorded results, timings, image IDs and evidence hashes in the [Pi Docker test record](test-results.md#level-4-pi-docker-checks).
+- Reran five isolated Docker regressions while the recent sudo authorization was available. Mock NETCONF, mock failures, read-only NETCONF, read-only HTTPS and read-only xcvrd all passed with no skips. Retrieved the [regression evidence](test-results.md#level-2-and-3-docker-regression-on-the-level-4-snapshot).
+- Updated the [README](../README.md), [coverage matrix](requirements-matrix.md), implementation experience and release documents. The basic write and return cycle is now verified over both wire protocols. The actual host probe, monitoring continuity and bank 1 fault recovery were verified in the separate xcvrd run. Level 4 acceptance review still includes the remaining fault and security cases and persistent-state restart recovery. Full SONiC-VS and lane validation are tracked separately.
+
+## Level 4 follow-up — restart containment
+
+- Added controller supervision within the fixture-owning process. The physical lock remains stable across worker replacement. A restart suspends write permissions before loading committed policy. A retained grant becomes an error lease until an administrator removes it. Restore authority is tied to the recorded insertion. A stale grant on a replacement can be cleared after checking its own default values.
+- Persisted the active delegation and last mutation phase on private tmpfs. Recorded intent precedes the upstream call, and verified status follows read-back. A new controller never replays the journalled request.
+- The first Pi follow-up passed 12 unit and 34 integration tests plus the xcvrd demo and controller SIGKILL cases over NETCONF and RESTCONF. Both protocols verified that EEPROM values survived the restart and that both banks remained nonwritable until administrative restoration. The integration suite also killed the worker while it held the EEPROM lock after applying a write and before read-back. A second Pi run passed 38 integration tests and repeated the NETCONF restart and xcvrd demo.
+- This first run preceded the RESTCONF frontend and xcvrd replacement checks. Later runs also exercised Redis incarnation changes and input and transport boundaries.
+
+## Level 4 follow-up — security, topology and resumed verification
+
+- The hardened Raspberry Pi RESTCONF build passed the HTTPS controller restart and frontend replacement cases. It verified a dedicated frontend UID, Unix peer credentials, TLS trust, Base64 rejection and request-size limits for fixed and chunked bodies. The xcvrd replacement run verified fail-closed recovery with the retained fixture. A separate test remapped the logical port in CONFIG_DB and verified write denial during and after the remap.
+- Added an independently restartable Netopeer2 frontend and a DOM freshness check after xcvrd replacement. The restart client checks container isolation and uses a PID descriptor for the old Netopeer2 process. The latest Pi snapshot passed 12 unit and 40 integration checks. The Go suite passed three checks, including rejection of a mismatching bridge UID. See the [restart and security results](test-results.md#level-4-restart-and-security-follow-up).
+- Ran the shared-bus benchmark and the low-load comparison at 1 and 10 requests/s. The 10 requests/s run completed 300 of 300 operations without timeout or rejection. At 100 requests/s, shared-bus contention caused timeouts and grant suspension. Saved and verified the raw JSONL. The xcvrd demo measured DOM propagation during 19 verified concurrent transfers. [Performance evaluation](performance-evaluation.md)
+- Prepared a fresh Pi snapshot and checked its three SONiC pins for the Docker rerun. The snapshot content digest is `a5d770e2dcda051a9df9bedb2ac5cc04fedae99213d8f573698b95b5b1ebe3e7`.
+
+## 2026-12-13 — Pi restart verification
+
+- All seven isolated Docker checks passed on the prepared snapshot. Independent Netopeer2 and RESTCONF frontend replacement suspended the original grant on both banks. Controller restart over both protocols preserved EEPROM values and required administrative return. After xcvrd and controller replacement, three fresh temperatures reached STATE_DB in 1.002, 1.103 and 1.103 seconds. The port remap and xcvrd handover reruns also passed. Recovered the logs and compared their checksums. [Pi restart results](test-results.md#pi-restart-verification-2026-12-13)
+- The Mac unit suite passed all 12 tests. Eight integration tests passed and 32 Linux-dependent cases skipped. The same snapshot's recorded Pi component run passed all 40 integration cases without skips.
+- Reran the five Level 2 and 3 Docker regressions on the same snapshot. All five passed. Recovered and verified the logs. [Regression results](test-results.md#level-2-and-3-regression-after-restart-changes)
+- Full Level 4 acceptance remains open for the remaining fault and security coverage, including transport disconnects with actions in flight, broader topology failures and sustained bridge load. The restart tests used a surviving private tmpfs fixture. Full SONiC-VS, lane datapath behavior and clean third-party reproduction are tracked separately.
+
+## 2026-12-13 — xcvrd-only fault injection
+
+- Added a case to `make test-failures` that kills xcvrd while keeping the original RESTCONF controller available during the outage. On the Pi both writes failed with `io-error`, and the Platform API write count stayed unchanged. Normal supervision subsequently replaced both processes. Fresh DOM updates, retained EEPROM values, grant suspension and verified return all passed. The two existing RESTCONF restart cases also passed. Recovered the three logs and verified the changed source checksums. [xcvrd loss results](test-results.md#xcvrd-loss-with-the-original-controller)
+- Shell and Python syntax checks passed. Mac Python discovery passed all 12 unit and eight integration cases, with 32 Linux-dependent cases skipped. Recovery with the original worker kept in service through xcvrd restart and the in-flight transport fault cases remain open.
+
+## 2026-12-13 — Bridge disconnect, transaction faults and breakout
+
+- Added RESTCONF Unix peer checks before dispatch and at the write gate. The controller suspends the affected physical slot if the bridge loses the response to a successful mutation. Before- and after-write disconnect tests observed zero and one Platform API calls, respectively, with no replay. A second slot remained available. A lost policy acknowledgment also left the committed grant ineffective. [Bridge and insertion results](test-results.md#unix-bridge-disconnect-and-insertion-isolation)
+- Verified permission and ownership changes, lock replacement, same-serial and same-revision reinsertion, and a two-port virtual breakout. Disallowed operations did not reach the Platform API. The restored port mapping kept the original grant suspended, and administrative return restored both banks. [Virtual breakout results](test-results.md#virtual-breakout-topology-change)
+- Fixed recovery after an unexpected Redis EXEC reply. A committed entry stays suspended when the original edit could not be acknowledged. The real Redis WATCH conflict test verified that a port change before EXEC does not publish an authority grant. The Pi passed 12 unit, 42 integration and six wire scenarios, with no skips in Python discovery. The first NETCONF launch omitted the `examples/` dependency from its temporary snapshot. The corrected reruns passed. Checked recovered logs and the changed source checksums. [Final results](test-results.md#redis-commit-and-final-regression)
+- Full Level 4 acceptance remains open for the remaining fault and security permutations. The next transport checks are external HTTPS and NETCONF disconnects with an operation in flight. Reserved bridge capacity under sustained traffic, the NETCONF framing bound, and recovery while preserving the original worker across xcvrd restart are also open.
+
+## 2026-12-13 — HTTPS cancellation and NETCONF receive limit
+
+- Connected the HTTP request context to Unix bridge I/O. The rebuilt ARM64 RESTCONF image closed the bridge on client disconnect before the normal deadline. The Pi observed zero Platform API calls before mutation, one after mutation, and grant suspension until administrative return. The prior image failed the cancellation assertion as expected. Three RESTCONF regressions and 12 unit and 42 integration checks passed. [HTTPS results](test-results.md#external-https-disconnect)
+- Added a 64 KiB inbound message budget to the PoC NETCONF server build. The overlay covers both framing versions and checks the cumulative XML length before allocating the next chunk. The operator built the ARM64 image. The initial client stopped during SSH channel cleanup after the expected server-side rejection. The corrected client verified both framing versions on the same image. The mock flow, mock fault cases and pinned read-only flow also passed. Recovered and checked the logs and source digests. [NETCONF receive-limit results](test-results.md#netconf-64-kib-receive-limit) · [Pinned libnetconf2 source](https://github.com/CESNET/libnetconf2/tree/v4.1.2)
+- External NETCONF disconnects during operations, management capacity under sustained load, and recovery with the original worker kept through xcvrd restart remain open.
+
+## 2026-12-13 — Reserved RESTCONF management and independent recovery
+
+- Added a dedicated bounded Unix receive queue for authenticated RESTCONF edits. Dispatch remains serial and serves a waiting administrative edit ahead of queued ordinary operations. The Linux pressure test verified administrative return and zero upstream calls from queued operators after return. The Go route check passed.
+- Made the xcvrd readiness link replaceable independently of the controller. The ARM64 wire test retained PID 59, kept the previous grant suspended, recovered three fresh DOM values and restored both banks by administrative return. The operator's build and seven wire checks passed.
+- Added write admission and completion checks for an authenticated NETCONF TCP connection. A real SSH client disconnect before the call produced zero Platform API writes. A disconnect after verified read-back left one applied write and suspended the grant. Administrative return verified both defaults. Four NETCONF regressions also passed.
+- Exercised a missing Sysrepo DONE, a missing or corrupt physical gate, a fixture on the wrong mount, and controller death before publishing a two-slot decision. The final Pi component run passed all 12 unit and 49 integration cases. Eight final regressions, including the Level 2 and 3 baseline and the real xcvrd handover, also passed. [Test evidence](test-results.md#independent-host-recovery-and-netconf-tcp-disconnect)
+- These runs complete the previously open management-queue, individual TCP disconnect and same-controller xcvrd replacement checks on the emulator. The TCP guard covers the isolated SSH connection and has no independent indication of a subsystem-only close on an open TCP socket. Wider combinations of topology changes with operations in flight, alternate drivers and release isolation review are tracked in the fault and security records. [Fault plan](failure-recovery-design.md) · [Security review](security-review.md)
+
+## Manual SSH channel verification
+
+- Prepared a read-only NETCONF channel test and a separate component test that supplies a synthetic channel-close signal to the write guard. The first operator attempt mounted the earlier receive-limit snapshot. The corrected transfer procedure refuses outdated inputs and requires both expected test results.
+- The operator's updated run passed the simulated-close test. The read test reached its first read and then hit SSH EOF when it closed the last NETCONF channel. Updated the test to establish a sibling channel before closing the first and to wait for Netopeer2's session termination log. The same Pi image passed both tests on rerun. Checked the log and source digests. Live notification of a closed SSH channel to a write already in progress has no test evidence. [SSH channel results](test-results.md#ssh-channel-closure-with-an-established-sibling)
+
+## SSH channel monitor overlay
+
+- Added a PoC-only Netopeer2 watcher for in-flight CMIS writes. It checks the libnetconf2 SSH channel under the session I/O lock and withdraws a private per-RPC marker if the channel closes or cannot be checked. The controller checks the same marker identity and TCP socket at write admission and completion.
+- Prepared a separate read-only wire test of the actual channel watcher and component checks of the marker and simulated write cancellation. The local tests and patch applicability can be checked without a Pi build. The ARM64 build and wire run await manual execution. This evidence does not cover the combined live SSH-close-during-write case.
+- The first ARM64 build stopped in libnetconf2 because the new probe reused the name of an existing internal SSH channel function. Renamed the probe to a distinct CMIS-specific symbol and checked both overlay patches against the pinned sources. The corrected build and the two runtime checks await rerun.
+- The operator's rerun built the corrected ARM64 image and passed both component cases. The read-only wire test used the module name as its XML namespace, so Netopeer2 rejected the RPC before the observer could start. Reused the YANG namespace constant from the existing client and made the probe report an early RPC error. The wire rerun is pending and can reuse the built image `sha256:ecf1626df48e83c8d0043187f4a93bf2990f68cbfdcf1f17fdbf842ada4b8274`.
+- The rerun on that image passed. Netopeer2 withdrew the channel marker while the read RPC was still waiting, and the sibling channel served a read on the same TCP connection. Both component checks passed again. Archived the logs and compared source and log digests. A real channel close occurring during a live write remains outside the verified coverage. [Channel monitor results](test-results.md#in-flight-ssh-channel-monitoring-during-a-read)
+
+## In-flight port topology changes
+
+- Both writable frontends use the same CONFIG_DB mapping baseline across worker replacement. The emulator rechecks that baseline before the Platform API call and after read-back. Redis WATCH detects edits to existing baseline rows that are reverted while the rows are watched.
+- Five isolated Redis and virtual EEPROM interleavings passed on the Pi. Three pre-write cases made zero Platform API calls. Two after-write cases reported an uncertain outcome and each left one applied write on the original insertion. All cases suspended writes to both banks of the earlier grant until administrative return and left the other slot unchanged.
+- The first two component runs reproduced a race in the lock timeout test. The test now waits for the timed-out worker before reading again. The rerun passed 12 unit and 52 integration checks with no skips. Six NETCONF and RESTCONF wire regressions passed. Archived the logs and verified their digests and the transferred source digests. [Pi topology results](test-results.md#in-flight-port-topology-changes)
+- Both the Redis check and the EEPROM write have independent commit points. Full SONiC-VS breakout and lane datapath checks remain open. The next Level 4 fault is process death during verified two-bank restoration and subsequent recovery on the retained fixture. [Fault plan](failure-recovery-design.md)
+
+## Controller death during bank restoration
+
+- Added real process termination at three restoration checkpoints using the existing CONFIG_DB coordinator and a private Redis instance. The process died after verifying bank 0, after verifying bank 1, and after Redis committed deletion but before fixture gate publication.
+- The existing recovery logic passed all three cases without a production code change. The two pre-commit cases kept host and remote writes blocked until an administrative retry. Only the incomplete bank needed a Platform API write. A committed deletion recovered host access with no further EEPROM mutation.
+- The Pi passed 12 unit and 53 integration tests with no skips. RESTCONF and NETCONF restart and xcvrd handover also passed in the isolated container. The fault was injected through the real Redis policy path. The equivalent interruption inside a live NETCONF configuration edit remains unverified. The next Level 4 item is to compare policy commit and abort behavior over NETCONF and RESTCONF. [Pi restoration results](test-results.md#controller-death-during-bank-restoration)
+
+## NETCONF and RESTCONF policy commit and abort
+
+- Ran the same policy sequence through Netopeer2 and SONiC Management Framework on the ARM64 Pi. The sequence checked `read-only` and `disabled`, a read allowlist and the write grant's precedence for the owning port.
+- A late Sysrepo subscriber rejected each prepared NETCONF edit and caused an ABORT. Redis rejected each prepared RESTCONF EXEC through WATCH. Both protocols kept the committed policy unchanged after either rejection. The aborted addition made no Platform API writes. The aborted removal issued two provisional restoration writes and two compensation writes. Successful removal issued two writes and restored both host defaults.
+- Both parity checks, the normal NETCONF and RESTCONF handover regressions, and the Python suite passed on the Pi. This comparison used a single logical interface and two banks. The next Level 4 item is to review guard coverage, protocol error mapping and audit evidence. [Parity results](test-results.md#netconf-and-restconf-policy-commit-and-abort)
+
+## Write guard, error responses and audit correlation
+
+- Printed structured service audit fields in the normal logs and reused the same request ID in the Platform API wrapper. The service records an insertion only after lookup. The wire test matched each accepted write with its audit ID and exact virtual offset.
+- Both Pi protocol checks denied eight writes with no Platform API call and verified four allowed single-byte writes. Confirmed the NETCONF and RESTCONF error forms for an unadvertised bank read, verified return on both banks, and checked that test register data and generated credentials were absent from the examined logs.
+- Added an assertion for the virtual host safety-intervention record. The Pi passed the two guard checks, the two parity regressions, 12 unit tests and 53 integration tests. The remaining Level 4 item is the final acceptance review and inventory of open coverage. [Guard and audit results](test-results.md#write-guard-error-responses-and-audit-correlation)
+
+## Level 4 acceptance review
+
+- Completed the review against all six design criteria and mapped the available evidence to F01–F11. Level 4 is partially achieved. The core emulator write and restore cycle works over both protocols, and the actual xcvrd probe and DOM monitoring are verified for the compatibility environment.
+- The Pi rerun passed 12 unit tests, 53 integration tests, four Go checks and YANG validation without skips. The operator then ran the staged Docker suite, and all 12 baseline and core Level 4 scenarios passed. Matched all 14 Docker result files and 79 input files against their recorded checksums. L4-REG passed on the reviewed snapshot. [Current results](test-results.md#level-4-acceptance-checkpoint)
+- The review records the remaining live SSH channel cancellation, multiport parity, recovery, range, load and isolation evidence. The release checklist tracks clean reproduction and publication separately. [Acceptance review](level4-acceptance.md) · [Release checklist](release-checklist.md)

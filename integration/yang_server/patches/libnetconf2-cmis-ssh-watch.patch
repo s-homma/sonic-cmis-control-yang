@@ -1,0 +1,53 @@
+--- a/src/session_server.h
++++ b/src/session_server.h
+@@ -105,6 +105,17 @@
+ void nc_set_global_rpc_clb(nc_rpc_clb clb);
+ 
+ /**
++ * @brief Check the SSH channel of an in-flight server RPC under the session IO lock.
++ *
++ * Polls the SSH transport without consuming NETCONF application data. The caller
++ * must keep the RPC session alive.
++ *
++ * @param[in] session Server session.
++ * @return 1 if open, 0 if closed or if the state could not be established.
++ */
++int nc_cmis_server_ssh_channel_alive(struct nc_session *session);
++
++/**
+  * @brief Default RPC callback used for "ietf-netconf-monitoring:get-schema" RPC if no other specific
+  * or global callback is set.
+  *
+--- a/src/session_server.c
++++ b/src/session_server.c
+@@ -1907,6 +1907,30 @@
+         *rpc = NULL;
+     }
+     return ret;
++}
++
++API int
++nc_cmis_server_ssh_channel_alive(struct nc_session *session)
++{
++#ifdef NC_ENABLED_SSH_TLS
++    int polled, open;
++    ssh_channel channel;
++
++    if (!session || session->side != NC_SERVER || session->ti_type != NC_TI_SSH ||
++            nc_session_io_lock(session, 20, __func__) != 1) {
++        return 0;
++    }
++
++    channel = session->ti.libssh.channel;
++    polled = channel ? ssh_channel_poll_timeout(channel, 0, 0) : SSH_ERROR;
++    open = session->status == NC_STATUS_RUNNING && polled != SSH_ERROR && polled != SSH_EOF &&
++            ssh_channel_is_open(channel) && !ssh_channel_is_eof(channel);
++    nc_session_io_unlock(session, __func__);
++    return open;
++#else
++    (void)session;
++    return 0;
++#endif
+ }
+ 
+ API void

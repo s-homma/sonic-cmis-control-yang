@@ -3,6 +3,8 @@ package translib
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,8 +14,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
-
 )
 
 const cmisRPCPrefix = "/ietf-cmis-control-rpc:"
@@ -36,24 +38,21 @@ func IsCmisPocData(path string) bool {
 }
 
 func cmisPocAction(req ActionRequest) (ActionResponse, error) {
+	return CmisPocAction(context.Background(), req)
+}
+
+func CmisPocAction(ctx context.Context, req ActionRequest) (ActionResponse, error) {
 	if !req.AuthEnabled {
 		return ActionResponse{ErrSrc: ProtoErr}, CmisBridgeError{http.StatusUnauthorized, "requires authentication"}
 	}
 	if req.User.Name != "cmis-operator" {
 		return ActionResponse{ErrSrc: ProtoErr}, CmisBridgeError{http.StatusForbidden, "requires an operation user"}
 	}
-	var envelope map[string]json.RawMessage
-	if len(req.Payload) > 4096 || json.Unmarshal(req.Payload, &envelope) != nil || len(envelope) != 1 {
+	input, ok := cmisRPCInput(req.Payload)
+	if !ok {
 		return ActionResponse{ErrSrc: ProtoErr}, fmt.Errorf("CMIS invalid RPC input")
 	}
-	input := envelope["ietf-cmis-control-rpc:input"]
-	if input == nil {
-		input = envelope["input"]
-	}
-	if input == nil {
-		return ActionResponse{ErrSrc: ProtoErr}, fmt.Errorf("CMIS missing RPC input")
-	}
-	result, _, err := callCmisBridge(req.User.Name, strings.TrimPrefix(req.Path, cmisRPCPrefix), input)
+	result, _, err := callCmisBridge(ctx, req.User.Name, strings.TrimPrefix(req.Path, cmisRPCPrefix), input, false)
 	if err != nil {
 		return ActionResponse{ErrSrc: AppErr}, err
 	}
@@ -61,8 +60,33 @@ func cmisPocAction(req ActionRequest) (ActionResponse, error) {
 	return ActionResponse{Payload: payload}, err
 }
 
+func cmisRPCInput(payload []byte) (json.RawMessage, bool) {
+	if len(payload) > 4096 {
+		return nil, false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	open, err := decoder.Token()
+	if err != nil || open != json.Delim('{') {
+		return nil, false
+	}
+	name, err := decoder.Token()
+	if err != nil || (name != "ietf-cmis-control-rpc:input" && name != "input") {
+		return nil, false
+	}
+	var input json.RawMessage
+	if decoder.Decode(&input) != nil {
+		return nil, false
+	}
+	closed, err := decoder.Token()
+	if err != nil || closed != json.Delim('}') {
+		return nil, false
+	}
+	_, err = decoder.Token()
+	return input, err == io.EOF
+}
+
 // CmisPocData handles only the Revision 04 augment subtree in the PoC.
-func CmisPocData(user, method, path, content string, payload []byte) (int, []byte, error) {
+func CmisPocData(ctx context.Context, user, method, path, content string, payload []byte) (int, []byte, error) {
 	if user == "" {
 		return http.StatusUnauthorized, nil, fmt.Errorf("CMIS requires authentication")
 	}
@@ -93,7 +117,8 @@ func CmisPocData(user, method, path, content string, payload []byte) (int, []byt
 		"interface-name": name, "method": method, "leaf": leaf,
 		"page": page, "content": content, "payload": body,
 	}
-	result, status, err := callCmisBridge(user, "data", input)
+	management := user == "cmis-admin" && (method == "PUT" || method == "PATCH" || method == "DELETE")
+	result, status, err := callCmisBridge(ctx, user, "data", input, management)
 	if err != nil {
 		return status, nil, err
 	}
@@ -103,20 +128,37 @@ func CmisPocData(user, method, path, content string, payload []byte) (int, []byt
 	return status, nil, nil
 }
 
-func callCmisBridge(user, operation string, input interface{}) (json.RawMessage, int, error) {
+func callCmisBridge(ctx context.Context, user, operation string, input interface{}, management bool) (json.RawMessage, int, error) {
 	fail := func(status int, reason string) (json.RawMessage, int, error) {
 		return nil, status, CmisBridgeError{status, reason}
 	}
 	path := os.Getenv("CMIS_POC_RPC_SOCKET")
+	if management {
+		if reserved := os.Getenv("CMIS_POC_MANAGEMENT_SOCKET"); reserved != "" {
+			path = reserved
+		}
+	}
 	if path == "" {
 		return fail(http.StatusServiceUnavailable, "bridge unavailable")
 	}
-	deadline := time.Now().Add(1500 * time.Millisecond)
-	conn, err := net.DialTimeout("unix", path, time.Until(deadline))
+	budget := 1500 * time.Millisecond
+	if operation == "data" {
+		budget = 4 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	dialer := net.Dialer{}
+	conn, err := dialer.DialContext(ctx, "unix", path)
 	if err != nil {
 		return fail(http.StatusServiceUnavailable, "bridge unavailable")
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	if !verifyCmisBridgePeer(conn.(*net.UnixConn)) {
+		return fail(http.StatusBadGateway, "bridge peer identity mismatch")
+	}
 	if conn.SetDeadline(deadline) != nil {
 		return fail(http.StatusServiceUnavailable, "bridge deadline")
 	}
@@ -128,7 +170,7 @@ func callCmisBridge(user, operation string, input interface{}) (json.RawMessage,
 		return fail(http.StatusBadGateway, "bridge request failed")
 	}
 	line, err := bufio.NewReader(io.LimitReader(conn, 8192)).ReadBytes('\n')
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
 		return fail(http.StatusBadGateway, "bridge response failed")
 	}
 	var result struct {
@@ -158,4 +200,25 @@ func callCmisBridge(user, operation string, input interface{}) (json.RawMessage,
 	default:
 		return fail(http.StatusBadGateway, result.Error)
 	}
+}
+
+func verifyCmisBridgePeer(conn *net.UnixConn) bool {
+	expected := uint32(os.Geteuid())
+	if configured := os.Getenv("CMIS_POC_BRIDGE_UID"); configured != "" {
+		uid, err := strconv.ParseUint(configured, 10, 32)
+		if err != nil {
+			return false
+		}
+		expected = uint32(uid)
+	}
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return false
+	}
+	matches := false
+	err = raw.Control(func(fd uintptr) {
+		peer, queryErr := syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+		matches = queryErr == nil && peer.Uid == expected
+	})
+	return err == nil && matches
 }

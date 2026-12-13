@@ -161,11 +161,12 @@ class SonicPlatformTests(unittest.TestCase):
                    "input": {"interface-name": "Ethernet0", "page": 0xB0,
                              "bank": 1, "offset": 128, "size": 4}}
 
-        def exchange(payload):
+        def exchange(payload, *, raw=False):
             with socket.socket(socket.AF_UNIX) as client:
                 client.settimeout(2)
                 client.connect(os.fspath(path))
-                client.sendall(json.dumps(payload).encode() + b"\n")
+                client.sendall(payload if raw else json.dumps(payload).encode() + b"\n")
+                client.shutdown(socket.SHUT_WR)
                 with client.makefile("rb") as response:
                     return response.readline()
 
@@ -179,6 +180,12 @@ class SonicPlatformTests(unittest.TestCase):
                 invalid = {**request, "input": {**request["input"], "role": "operator"}}
                 self.assertEqual(json.loads(exchange(invalid)), {"error": "INVALID_RANGE"})
                 self.assertEqual(json.loads(exchange({**request, "deadline_ms": 0})), {"error": "TIMEOUT"})
+                self.assertEqual(json.loads(exchange(b'{"user":"x","user":"y"}\n', raw=True)),
+                                 {"error": "INVALID_RANGE"})
+                self.assertEqual(json.loads(exchange(b" " * 8192 + b"\n", raw=True)),
+                                 {"error": "INVALID_RANGE"})
+                self.assertEqual(json.loads(exchange(b'{"user":"cmis-operator"', raw=True)),
+                                 {"error": "INVALID_RANGE"})
                 write_inputs = {**request["input"], "data": "AQ=="}
                 del write_inputs["size"]
                 put = {**request, "operation": "cmis-write", "input": write_inputs}

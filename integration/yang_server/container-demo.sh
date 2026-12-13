@@ -2,7 +2,15 @@
 # Run inside a disposable container with no host ports or mounts for SSH state.
 set -eu
 cd /workspace
-export PYTHONPATH=/workspace/src:/workspace
+if [ "${1:-}" != "--emulator" ]; then
+    export PYTHONPATH=/workspace/src:/workspace
+fi
+case "${1:-}" in
+    --channel-read|--channel-watch-read)
+        export CMIS_POC_BACKEND=mock
+        python3 -c 'from integration.sonic.emulator_server import require_container_isolation; require_container_isolation()'
+        ;;
+esac
 scripts/install_level2_models.sh
 
 keys=$(mktemp -d)
@@ -55,12 +63,47 @@ if [ "${1:-}" = "--failures" ]; then
     adapter_module=integration.yang_server.failure_harness
     export CMIS_TEST_FAULT_FILE="$keys/fault"
 fi
-CMIS_DEMO_HOST_PROBE=1 python3 -m "$adapter_module" > "$keys/adapter.log" 2>&1 &
+if [ "${1:-}" = "--emulator" ]; then
+    adapter_module=integration.sonic.emulator_server
+    export CMIS_NETCONF_PIDFILE="$keys/netopeer.pid"
+    if [ -f /opt/cmis-env/.netconf-peer-port ]; then
+        export CMIS_NETCONF_WATCH_SESSION=1
+    fi
+fi
+if [ "${1:-}" = "--channel-watch-read" ]; then
+    if [ ! -f /opt/cmis-env/.netconf-channel-watch ]; then
+        printf '%s\n' 'Build the NETCONF image with SSH channel monitoring before running this check.' >&2
+        exit 2
+    fi
+    export CMIS_NETCONF_CHANNEL_READ_TEST="$keys/channel-test"
+    mkdir -m 700 "$CMIS_NETCONF_CHANNEL_READ_TEST"
+fi
+if [ -f /opt/cmis-env/.netconf-channel-watch ] &&
+   { [ "${1:-}" = "--emulator" ] || [ "${1:-}" = "--channel-watch-read" ]; }; then
+    export CMIS_NETCONF_CHANNEL_DIR="$keys/channels"
+    mkdir -m 700 "$CMIS_NETCONF_CHANNEL_DIR"
+fi
+start_adapter() {
+    if [ "${1:-}" = "--channel-watch-read" ]; then
+        exec python3 /workspace/tests/integration/netconf_channel_watch_probe.py serve
+    fi
+    if [ "${2:-}" = "--tcp-disconnect" ]; then
+        test "${CMIS_NETCONF_WATCH_SESSION:-}" = 1
+        export CMIS_NETCONF_DISCONNECT_DIR="$keys/disconnect"
+        mkdir "$CMIS_NETCONF_DISCONNECT_DIR"
+        exec python3 /workspace/tests/integration/netconf_tcp_disconnect.py
+    fi
+    if [ "${1:-}" = "--emulator" ] && [ "${2:-}" = "--policy-parity" ]; then
+        exec python3 /workspace/tests/integration/policy_parity.py serve-netconf "$keys/policy-fault"
+    fi
+    exec python3 -m "$adapter_module"
+}
+CMIS_DEMO_HOST_PROBE=1 start_adapter "$@" > "$keys/adapter.log" 2>&1 &
 adapter=$!
 server=
 cleanup() {
     result=$?
-    if [ "$result" -ne 0 ]; then
+    if [ "$result" -ne 0 ] && [ "$result" -ne 78 ]; then
         cat "$keys/adapter.log"
         if [ -f "$keys/server.log" ]; then cat "$keys/server.log"; fi
     fi
@@ -79,6 +122,9 @@ grep -q 'CMIS subscriptions ready' "$keys/adapter.log"
 
 netopeer2-server -d -v 2 > "$keys/server.log" 2>&1 &
 server=$!
+if [ -n "${CMIS_NETCONF_PIDFILE:-}" ]; then
+    (umask 077; printf '%s\n' "$server" > "$CMIS_NETCONF_PIDFILE")
+fi
 # The container runs with --network none. The loopback listener is this server.
 for attempt in $(seq 1 20); do
     ssh-keyscan -t ecdsa -T 1 -p 830 127.0.0.1 > /root/.ssh/known_hosts 2>/dev/null && break
@@ -86,12 +132,59 @@ for attempt in $(seq 1 20); do
     sleep 1
 done
 test -s /root/.ssh/known_hosts
-if [ "$adapter_module" = integration.yang_server.failure_harness ]; then
+if [ "${1:-}" = "--receive-limit" ]; then
+    python3 /workspace/tests/integration/netconf_receive_limit.py "$keys/cmis-operator"
+    test "$(grep -c 'NETCONF receive limit exceeded' "$keys/server.log")" -eq 2
+    exit
+elif [ "${1:-}" = "--channel-read" ]; then
+    python3 /workspace/tests/integration/netconf_channel_read.py "$keys/cmis-operator" "$keys/server.log"
+    exit
+elif [ "${1:-}" = "--channel-watch-read" ]; then
+    python3 /workspace/tests/integration/netconf_channel_watch_probe.py verify \
+        "$keys/cmis-operator" "$keys/server.log" "$server"
+    exit
+elif [ "$adapter_module" = integration.yang_server.failure_harness ]; then
     python3 -m integration.yang_server.failure_client --admin-key "$keys/cmis-admin" \
         --operator-key "$keys/cmis-operator"
     test "$(grep -c 'policy event=abort ' "$keys/adapter.log")" -eq 2
     grep 'injected write failure for Ethernet0 bank=1' "$keys/adapter.log"
     grep 'CMIS denied request: IO_FAILURE' "$keys/adapter.log"
+elif [ "${1:-}" = "--emulator" ]; then
+    ssh-keygen -q -t ecdsa -N '' -f "$keys/untrusted-host"
+    awk '{print "[127.0.0.1]:830", $1, $2}' "$keys/untrusted-host.pub" > "$keys/untrusted-known-hosts"
+    if LC_ALL=C ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \
+        -o "UserKnownHostsFile=$keys/untrusted-known-hosts" \
+        -o GlobalKnownHostsFile=/dev/null -p 830 -s cmis-admin@127.0.0.1 netconf \
+        < /dev/null > "$keys/untrusted-ssh.log" 2>&1; then
+        printf '%s\n' 'Accepted an unexpected SSH host key' >&2
+        exit 1
+    fi
+    grep -q 'REMOTE HOST IDENTIFICATION HAS CHANGED' "$keys/untrusted-ssh.log"
+    printf '%s\n' 'NETCONF SSH rejected a mismatching host key'
+    if [ "${2:-}" = "--policy-parity" ]; then
+        python3 /workspace/tests/integration/policy_parity.py check-netconf "$keys/policy-fault" \
+            "$keys/adapter.log" "$keys/cmis-admin" "$keys/cmis-operator"
+        test "$(grep -c 'policy event=abort ' "$keys/adapter.log")" -eq 2
+        exit
+    fi
+    if [ "${2:-}" = "--guard-audit" ]; then
+        python3 /workspace/tests/integration/policy_parity.py guard-netconf "$keys/adapter.log" \
+            "$keys/cmis-admin" "$keys/cmis-operator"
+        exit
+    fi
+    set -- "${2:-}"
+    if [ "$1" = "--restart" ]; then
+        set -- --restart-pid "$adapter" --restart-log "$keys/adapter.log"
+    elif [ "$1" = "--frontend-restart" ]; then
+        set -- --frontend-pidfile "$CMIS_NETCONF_PIDFILE"
+    elif [ "$1" = "--tcp-disconnect" ]; then
+        set -- --disconnect-dir "$keys/disconnect"
+    else
+        set --
+    fi
+    python3 -m integration.sonic.netconf_client --emulator --admin-key "$keys/cmis-admin" \
+        --operator-key "$keys/cmis-operator" "$@"
+    exit
 elif [ "${1:-}" = "--sonic" ]; then
     python3 -m integration.sonic.netconf_client --admin-key "$keys/cmis-admin" \
         --operator-key "$keys/cmis-operator"

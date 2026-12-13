@@ -38,7 +38,26 @@
  }
 --- a/rest/server/handler.go
 +++ b/rest/server/handler.go
-@@ -95,6 +95,9 @@
+@@ -20,7 +20,9 @@
+ package server
+ 
+ import (
++	"context"
+ 	"fmt"
++	"io"
+ 	"io/ioutil"
+ 	"net/http"
+ 	"net/url"
+@@ -65,7 +67,7 @@
+ 	args.path = getPathForTranslib(r, rc)
+ 	glog.V(1).Infof("[%s] Translated path = %s", reqID, args.path)
+ 
+-	status, data, err = invokeTranslib(&args, rc)
++	status, data, err = invokeTranslib(r.Context(), &args, rc)
+ 	if err != nil {
+ 		glog.Warningf("[%s] Translib error %T - %v", reqID, err, err)
+ 		status, data, rtype = prepareErrorResponse(err, r)
+@@ -95,6 +97,9 @@
  	//	1. Set custom headers via w.Header().Set("N", "V")
  	//	2. Set status code via w.WriteHeader(code)
  	//	3. Finally, write response body via w.Write(bytes)
@@ -48,23 +67,46 @@
  	if len(data) != 0 {
  		w.Header().Set("Content-Type", rtype)
  		w.WriteHeader(status)
-@@ -161,7 +164,9 @@
+@@ -123,8 +128,18 @@
+ 		return nil, nil, nil
+ 	}
+ 
+-	// read body
+-	body, err := ioutil.ReadAll(r.Body)
++	// Bound CMIS requests before buffering, including bodies with no Content-Length.
++	var reader io.Reader = r.Body
++	path := trimRestconfPrefix(r.URL.Path)
++	cmisRequest := translib.IsCmisPocAction(path) || translib.IsCmisPocData(path)
++	const cmisBodyLimit = 4096
++	if cmisRequest {
++		reader = io.LimitReader(reader, cmisBodyLimit+1)
++	}
++	body, err := ioutil.ReadAll(reader)
++	if cmisRequest && len(body) > cmisBodyLimit {
++		return nil, nil, httpError(http.StatusRequestEntityTooLarge, "CMIS request body too large")
++	}
+ 	if err != nil {
+ 		glog.Errorf("[%s] Failed to read body; err=%v", rc.ID, err)
+ 		return nil, nil, httpError(http.StatusInternalServerError, "")
+@@ -161,7 +176,9 @@
  		}
  	}
  
 -	glog.Infof("[%s] Content-type=%s; data=%s", rc.ID, ctype, body)
-+	if path := trimRestconfPrefix(r.URL.Path); !translib.IsCmisPocAction(path) && !translib.IsCmisPocData(path) {
++	if !cmisRequest {
 +		glog.Infof("[%s] Content-type=%s; data=%s", rc.ID, ctype, body)
 +	}
  	return ct, body, nil
  }
  
-@@ -298,6 +303,13 @@
+@@ -297,7 +314,14 @@
+ 
  // invokeTranslib calls appropriate TransLib API for the given HTTP
  // method. Returns response status code and content.
- func invokeTranslib(args *translibArgs, rc *RequestContext) (int, []byte, error) {
+-func invokeTranslib(args *translibArgs, rc *RequestContext) (int, []byte, error) {
++func invokeTranslib(ctx context.Context, args *translibArgs, rc *RequestContext) (int, []byte, error) {
 +	if translib.IsCmisPocData(args.path) {
-+		status, body, err := translib.CmisPocData(rc.authenticatedUser, args.method, args.path, args.content, args.data)
++		status, body, err := translib.CmisPocData(ctx, rc.authenticatedUser, args.method, args.path, args.content, args.data)
 +		if err != nil {
 +			return status, nil, httpError(status, err.Error())
 +		}
@@ -73,15 +115,20 @@
  	var status = 400
  	var content []byte
  	var err error
-@@ -365,7 +377,14 @@
+@@ -365,7 +389,18 @@
  			Payload:       args.data,
  			ClientVersion: args.version,
  		}
+-		res, err1 := translib.Action(req)
++		var res translib.ActionResponse
++		var err1 error
 +		if translib.IsCmisPocAction(req.Path) {
 +			req.User.Name = rc.authenticatedUser
 +			req.AuthEnabled = rc.authenticatedUser != ""
++			res, err1 = translib.CmisPocAction(ctx, req)
++		} else {
++			res, err1 = translib.Action(req)
 +		}
- 		res, err1 := translib.Action(req)
 +		if bridgeErr, ok := err1.(translib.CmisBridgeError); ok {
 +			err1 = httpError(bridgeErr.Status, bridgeErr.Error())
 +		}

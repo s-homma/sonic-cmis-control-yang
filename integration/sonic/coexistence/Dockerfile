@@ -1,4 +1,5 @@
-FROM cmis-level2-poc:pi
+ARG CMIS_BASE_IMAGE=cmis-level2-poc:pi
+FROM ${CMIS_BASE_IMAGE}
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     autoconf automake libtool swig libboost-dev libhiredis-dev libzmq3-dev uuid-dev libboost-serialization-dev \
