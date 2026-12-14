@@ -57,6 +57,12 @@ redis-cli -s /run/redis/redis.sock ping | grep -q PONG
 redis-cli -n 4 HSET 'DEVICE_METADATA|localhost' platform x86_64-kvm_x86_64-r0 hwsku Force10-S6000 asic_type vs >/dev/null
 redis-cli -n 4 HSET 'PORT|Ethernet0' index 1 alias Ethernet0 lanes 1,2,3,4 speed 100000 admin_status up >/dev/null
 redis-cli -n 4 HSET 'PORT|Ethernet4' index 2 alias Ethernet4 lanes 5,6,7,8 speed 100000 admin_status up >/dev/null
+case "${1:-}" in
+    --netconf-multiport-policy|--restconf-multiport-policy|--netconf-multiport-revoke-under-load|--restconf-multiport-revoke-under-load)
+        export CMIS_TEST_MULTI_PORT=1
+        redis-cli -n 4 HSET 'PORT|Ethernet1' index 1 alias Ethernet1 lanes 1,2,3,4 speed 100000 admin_status up >/dev/null
+        ;;
+esac
 redis-cli -n 4 SET CONFIG_DB_INITIALIZED 1 >/dev/null
 
 # Publish PORT initialization via the normal Redis key-space notification.
@@ -74,14 +80,28 @@ case "${1:-}" in
     --handover) python3 -m integration.sonic.emulator_demo --xcvrd; exit ;;
     --netconf-emulator) /workspace/integration/yang_server/container-demo.sh --emulator; exit ;;
     --netconf-policy-parity) /workspace/integration/yang_server/container-demo.sh --emulator --policy-parity; exit ;;
+    --netconf-multiport-policy) /workspace/integration/yang_server/container-demo.sh --emulator --multiport-policy; exit ;;
+    --netconf-multiport-revoke-under-load) /workspace/integration/yang_server/container-demo.sh --emulator --multiport-revoke-under-load; exit ;;
+    --netconf-grouped-prepare-failure) /workspace/integration/yang_server/container-demo.sh --emulator --grouped-prepare-failure; exit ;;
     --netconf-guard-audit) /workspace/integration/yang_server/container-demo.sh --emulator --guard-audit; exit ;;
     --netconf-register-data) /workspace/integration/yang_server/container-demo.sh --emulator --register-data; exit ;;
     --netconf-receive-limit) /workspace/integration/yang_server/container-demo.sh --receive-limit; exit ;;
     --restconf-emulator) /workspace/integration/sonic/restconf/run.sh --emulator; exit ;;
     --restconf-policy-parity) /workspace/integration/sonic/restconf/run.sh --emulator --policy-parity; exit ;;
+    --restconf-multiport-policy) /workspace/integration/sonic/restconf/run.sh --emulator --multiport-policy; exit ;;
+    --restconf-revoke-under-load) /workspace/integration/sonic/restconf/run.sh --emulator --revoke-under-load; exit ;;
+    --restconf-multiport-revoke-under-load) /workspace/integration/sonic/restconf/run.sh --emulator --multiport-revoke-under-load; exit ;;
     --restconf-guard-audit) /workspace/integration/sonic/restconf/run.sh --emulator --guard-audit; exit ;;
     --restconf-register-data) /workspace/integration/sonic/restconf/run.sh --emulator --register-data; exit ;;
+    --restconf-register-restart) /workspace/integration/sonic/restconf/run.sh --emulator --register-restart; exit ;;
     --netconf-restart) /workspace/integration/yang_server/container-demo.sh --emulator --restart; exit ;;
+    --netconf-restore-restart) /workspace/integration/yang_server/container-demo.sh --emulator --restore-restart; exit ;;
+    --netconf-multiport-restore-restart) /workspace/integration/yang_server/container-demo.sh --emulator --multiport-restore-restart; exit ;;
+    --netconf-register-restart) /workspace/integration/yang_server/container-demo.sh --emulator --register-restart; exit ;;
+    --netconf-restore-failure) /workspace/integration/yang_server/container-demo.sh --emulator --restore-failure; exit ;;
+    --netconf-restore-frontend-failure) /workspace/integration/yang_server/container-demo.sh --emulator --restore-frontend-failure; exit ;;
+    --restconf-restore-failure) /workspace/integration/sonic/restconf/run.sh --emulator --restore-failure; exit ;;
+    --restconf-restore-frontend-failure) /workspace/integration/sonic/restconf/run.sh --emulator --restore-frontend-failure; exit ;;
     --netconf-tcp-disconnect) /workspace/integration/yang_server/container-demo.sh --emulator --tcp-disconnect; exit ;;
     --netconf-frontend-restart) /workspace/integration/yang_server/container-demo.sh --emulator --frontend-restart; exit ;;
     --restconf-restart) /workspace/integration/sonic/restconf/run.sh --emulator --restart; exit ;;

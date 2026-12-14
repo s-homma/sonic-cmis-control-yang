@@ -41,16 +41,44 @@ class EmulatorTests(unittest.TestCase):
         return self.backend._write_scoped(slot, slot.generation, address, data, deadline, lambda: None)
 
     def test_real_api_and_isolation(self):
-        expected = bytearray(self.read_image())
-        other = self.read_image(2)
-        self.assertEqual(self.transfer(), b"\x01\x03")
-        expected[VENDOR_OFFSETS[0]:VENDOR_OFFSETS[0] + 2] = b"\x01\x03"
+        expected = {index: bytearray(self.read_image(index)) for index in (1, 2)}
+        for interface, index in (("Ethernet0", 1), ("Ethernet4", 2)):
+            for bank in (0, 1):
+                for offset, data in ((128, b"\x12"), (129, b"\x34"), (128, bytes((index, bank)))):
+                    with self.subTest(interface=interface, bank=bank, offset=offset, size=len(data)):
+                        self.assertEqual(self.transfer(bank, offset, data, interface), data)
+                        start = VENDOR_OFFSETS[bank] + offset - 128
+                        expected[index][start:start + len(data)] = data
+                        for slot, contents in expected.items():
+                            self.assertEqual(self.read_image(slot), contents)
         self.assertEqual(self.transfer(1, 129, b"\x07", "Ethernet1"), b"\x07")
-        expected[VENDOR_OFFSETS[1] + 1] = 7
-        self.assertEqual(self.read_image(), expected)
-        self.assertEqual(self.read_image(2), other)
-        self.assertEqual(self.transfer(0, 128, b"\x02", "Ethernet4"), b"\x02")
-        self.assertEqual(self.read_image(), expected)
+        expected[1][VENDOR_OFFSETS[1] + 1] = 7
+        for index, contents in expected.items():
+            self.assertEqual(self.read_image(index), contents)
+
+    def test_ineligible_cmis_profiles_never_reach_the_writer(self):
+        bank_capability = self.fixture.linear_offset(1, 0, 142)
+        profiles = (
+            ("non-CMIS identifier", 0, b"\x03"),
+            ("flat memory", 2, b"\x80"),
+            ("one bank", bank_capability, b"\x00"),
+            ("four banks", bank_capability, b"\x02"),
+            ("unrecognized bank count", bank_capability, b"\x03"),
+        )
+        path = self.fixture.root / "1.eeprom"
+        for profile, offset, value in profiles:
+            with self.subTest(profile=profile):
+                self.fixture.replace(1)
+                with (self.fixture.lock(1),
+                      self.fixture.eeprom(1, self.fixture.identity(1), writing=True) as fd):
+                    self.assertEqual(os.pwrite(fd, value, offset), 1)
+                # The checked opener rejects this synthetic image even for reads.
+                before = path.read_bytes()
+                with patch.object(self.fixture.sfp_base, "write_eeprom") as upstream:
+                    with self.assertRaisesRegex(CmisError, "FORBIDDEN"):
+                        self.transfer()
+                    upstream.assert_not_called()
+                self.assertEqual(path.read_bytes(), before)
 
     def test_invalid_range_and_unscoped_calls(self):
         before = self.read_image()
@@ -259,6 +287,50 @@ class EmulatorServiceTests(unittest.TestCase):
         self.service.set_policy(self.admin, "Ethernet0", Policy())
         self.assertEqual((self.read(0), self.read(1)), (b"\x00\x01",) * 2)
         self.assertEqual(self.write().status, WriteStatus.NOT_PERMITTED)
+
+    def test_sysrepo_grouped_return_preserves_both_slots_on_abort(self):
+        from test_level2_adapter import Session
+
+        from cmis_control import WriteStatus
+        from integration.yang_server.adapter import Adapter
+
+        adapter = Adapter(self.service)
+        ports = {"Ethernet0": (b"\x01\x03", b"\x01\x07"),
+                 "Ethernet4": (b"\x02\x08", b"\x02\x09")}
+        delegated = Session(*((name, [176]) for name in ports))
+        returned = Session()
+        adapter.change(delegated, "change", 1, None)
+        adapter.change(delegated, "abort", 1, None)
+        for name in ports:
+            self.assertEqual(self.write(name=name).status, WriteStatus.NOT_PERMITTED)
+        adapter.change(delegated, "change", 2, None)
+        adapter.change(delegated, "done", 2, None)
+        for name, values in ports.items():
+            for bank, value in enumerate(values):
+                self.assertEqual(self.write(value, name=name, bank=bank).post_write_value, value)
+        aliased = Session(("Ethernet0", [176]), ("Ethernet1", [176]), ("Ethernet4", [176]))
+        with self.assertRaisesRegex(CmisError, "FORBIDDEN"):
+            adapter.change(aliased, "change", 3, None)
+        self.assertEqual(self.write(name="Ethernet1").status, WriteStatus.NOT_PERMITTED)
+
+        original = self.fixture.sfp_base.write_eeprom
+        with patch.object(self.fixture.sfp_base, "write_eeprom", autospec=True, side_effect=original) as upstream:
+            adapter.change(returned, "change", 4, None)
+            self.assertEqual(upstream.call_count, 4)
+            for name in (*ports, "Ethernet1"):
+                self.assertEqual(self.write(name=name).status, WriteStatus.NOT_PERMITTED)
+            adapter.change(returned, "abort", 4, None)
+            self.assertEqual(upstream.call_count, 8)
+        for name, values in ports.items():
+            for bank, value in enumerate(values):
+                self.assertEqual(self.service.read(self.operator, name, 176, bank, 128, 2), value)
+
+        adapter.change(returned, "change", 5, None)
+        adapter.change(returned, "done", 5, None)
+        for name in (*ports, "Ethernet1"):
+            for bank in (0, 1):
+                self.assertEqual(self.service.read(self.operator, name, 176, bank, 128, 2), b"\x00\x01")
+                self.assertEqual(self.write(name=name, bank=bank).status, WriteStatus.NOT_PERMITTED)
 
     def test_restore_failure_requires_successful_retry(self):
         from cmis_control import Policy, WriteStatus
@@ -1249,6 +1321,103 @@ class EmulatorConfigDBTests(unittest.TestCase):
                     self.assertEqual(write(bank).status, WriteStatus.NOT_PERMITTED)
                 service.set_policy(admin, "Ethernet0", Policy())
                 self.assertEqual(read_banks("Ethernet0"), (b"\x00\x01",) * 2)
+
+    def test_management_return_under_continuous_operator_load(self):
+        import json
+        import socket
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import contextmanager
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from threading import Event
+        from time import time
+
+        from redis import Redis
+        from revoke_under_load import report, verify_revoke_under_load
+
+        from cmis_control import Actor, Policy, WriteStatus
+        from integration.sonic.emulator_platform import create_emulator_service
+        from integration.sonic.restconf.bridge import Bridge
+        from integration.sonic.restconf.config_db import ConfigPolicies, WRITE_LIST
+
+        interface = "Ethernet0"
+        admin, operator = Actor("cmis-admin", "admin"), Actor("cmis-operator", "operator")
+        key = ConfigPolicies.key(interface)
+        with (Redis(unix_socket_path=os.environ["CMIS_TEST_REDIS_SOCKET"], db=4, decode_responses=True) as db,
+              EmulatorFixture({interface: 1}) as fixture, TemporaryDirectory() as directory):
+            self.assertFalse(db.exists(key))
+            service = create_emulator_service(fixture)
+            try:
+                config = ConfigPolicies(service, db)
+                config.edit(admin, interface, lambda _: Policy(write_pages={176}))
+                for bank in (0, 1):
+                    status = service.write(operator, interface, 176, bank, 128, b"\x01\x03")
+                    self.assertEqual(status, WriteStatus.SUCCESS)
+                ordinary = Path(directory) / "rpc.sock"
+                management = Path(directory) / "management.sock"
+                stopped = Event()
+
+                def exchange(path, actor, operation, payload):
+                    frame = {"user": actor.id, "operation": operation, "input": payload,
+                             "deadline_ms": int(time() * 1000) + 3000}
+                    with socket.socket(socket.AF_UNIX) as client:
+                        client.settimeout(3)
+                        client.connect(os.fspath(path))
+                        client.sendall(json.dumps(frame).encode() + b"\n")
+                        with client.makefile("rb") as response:
+                            return json.loads(response.readline())
+
+                @contextmanager
+                def open_client():
+                    def request(bank, write):
+                        payload = {"interface-name": interface, "page": 176, "bank": bank, "offset": 128}
+                        payload.update({"data": "AQc="} if write else {"size": 2})
+                        reply = exchange(ordinary, operator, "cmis-write" if write else "cmis-read", payload)
+                        if reply.get("error") == "RATE_LIMIT":
+                            return "rate-limit"
+                        if write:
+                            return reply["output"]["status"]
+                        self.assertIn(reply["output"]["data"], ("AAE=", "AQM=", "AQc="))
+                        return "success"
+
+                    yield request
+
+                actual_write = fixture.sfp_base.write_eeprom
+                with (Bridge(ordinary, service, os.getuid(), config) as bridge,
+                      bridge.management_queue(management) as handle_ready,
+                      ThreadPoolExecutor(1) as server,
+                      patch.object(fixture.sfp_base, "write_eeprom", autospec=True, side_effect=actual_write) as api):
+                    def serve():
+                        while not stopped.is_set():
+                            handle_ready()
+
+                    writes_at_return = []
+
+                    def revoke():
+                        edit = {"interface-name": interface, "method": "DELETE", "leaf": WRITE_LIST,
+                                "page": 176, "payload": None, "content": ""}
+                        self.assertEqual(exchange(management, admin, "data", edit), {"output": {}, "status": 204})
+                        writes_at_return.append(api.call_count)
+
+                    worker = server.submit(serve)
+                    try:
+                        elapsed, by_bank = verify_revoke_under_load(open_client, revoke)
+                        self.assertEqual(writes_at_return, [api.call_count])
+                    finally:
+                        stopped.set()
+                        with socket.socket(socket.AF_UNIX) as wake:
+                            wake.settimeout(1)
+                            wake.connect(os.fspath(ordinary))
+                            wake.shutdown(socket.SHUT_WR)
+                        worker.result(timeout=2)
+
+                self.assertEqual(config.read(interface), Policy())
+                with fixture.lock(1), fixture.eeprom(1, fixture.identity(1)) as fd:
+                    self.assertEqual(tuple(os.pread(fd, 2, offset) for offset in VENDOR_OFFSETS), (b"\x00\x01",) * 2)
+                report(elapsed, by_bank)
+            finally:
+                service.close()
+                db.delete(key)
 
     def test_management_queue_revokes_during_operator_backlog(self):
         import json

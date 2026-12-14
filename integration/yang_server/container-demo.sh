@@ -17,6 +17,16 @@ esac
 scripts/install_level2_models.sh
 
 keys=$(mktemp -d)
+if [ "${2:-}" = "--multiport-policy" ] || [ "${2:-}" = "--multiport-revoke-under-load" ]; then
+    test "${CMIS_TEST_MULTI_PORT:-}" = 1
+    cat > "$keys/alias.xml" <<'XML'
+<interfaces xmlns="urn:ietf:params:xml:ns:yang:ietf-interfaces"
+            xmlns:iana="urn:ietf:params:xml:ns:yang:iana-if-type">
+  <interface><name>Ethernet1</name><type>iana:ethernetCsmacd</type></interface>
+</interfaces>
+XML
+    sysrepocfg --edit="$keys/alias.xml" -f xml -m ietf-interfaces -d running
+fi
 if [ "${1:-}" = "--sonic" ]; then
     export CMIS_POC_BACKEND=sonic CMIS_VIRTUAL_ROOT="$keys/eeprom"
     export PYTHONPATH="$PYTHONPATH:${CMIS_PLATFORM_COMMON:?mount pinned platform-common}:${CMIS_PY_COMMON:?mount pinned sonic-py-common}"
@@ -96,9 +106,20 @@ start_adapter() {
         mkdir "$CMIS_NETCONF_DISCONNECT_DIR"
         exec python3 /workspace/tests/integration/netconf_tcp_disconnect.py
     fi
-    if [ "${1:-}" = "--emulator" ] && [ "${2:-}" = "--policy-parity" ]; then
-        exec python3 /workspace/tests/integration/policy_parity.py serve-netconf "$keys/policy-fault"
-    fi
+    case "${2:-}" in
+        --policy-parity|--multiport-policy|--multiport-revoke-under-load)
+            exec python3 /workspace/tests/integration/policy_parity.py serve-netconf "$keys/policy-fault"
+            ;;
+        --grouped-prepare-failure)
+            exec python3 /workspace/tests/integration/netconf_grouped_prepare.py serve "$keys/prepare-fault"
+            ;;
+        --restore-restart|--multiport-restore-restart|--register-restart)
+            exec python3 /workspace/tests/integration/controller_restart.py serve "$keys/restore-fault" "${2#--}"
+            ;;
+        --restore-failure|--restore-frontend-failure)
+            exec python3 /workspace/tests/integration/restore_failure.py serve "$keys/restore-fault"
+            ;;
+    esac
     exec python3 -m "$adapter_module"
 }
 CMIS_DEMO_HOST_PROBE=1 start_adapter "$@" > "$keys/adapter.log" 2>&1 &
@@ -109,6 +130,7 @@ cleanup() {
     if [ "$result" -ne 0 ] && [ "$result" -ne 78 ]; then
         cat "$keys/adapter.log"
         if [ -f "$keys/server.log" ]; then cat "$keys/server.log"; fi
+        if [ -f "$keys/netopeer-restarted.log" ]; then cat "$keys/netopeer-restarted.log"; fi
     fi
     if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; fi
     kill "$adapter" 2>/dev/null || true
@@ -170,6 +192,17 @@ elif [ "${1:-}" = "--emulator" ]; then
         test "$(grep -c 'policy event=abort ' "$keys/adapter.log")" -eq 2
         exit
     fi
+    if [ "${2:-}" = "--multiport-policy" ]; then
+        python3 /workspace/tests/integration/policy_parity.py multiport-netconf "$keys/policy-fault" \
+            "$keys/adapter.log" "$keys/cmis-admin" "$keys/cmis-operator"
+        test "$(grep -c 'rejected prepared edit' "$keys/adapter.log")" -eq 2
+        exit
+    fi
+    if [ "${2:-}" = "--multiport-revoke-under-load" ]; then
+        python3 /workspace/tests/integration/multiport_return_under_load.py netconf \
+            "$keys/adapter.log" "$keys/cmis-admin" "$keys/cmis-operator"
+        exit
+    fi
     if [ "${2:-}" = "--guard-audit" ]; then
         python3 /workspace/tests/integration/policy_parity.py guard-netconf "$keys/adapter.log" \
             "$keys/cmis-admin" "$keys/cmis-operator"
@@ -179,6 +212,28 @@ elif [ "${1:-}" = "--emulator" ]; then
         python3 /workspace/tests/integration/policy_parity.py register-netconf "$keys/cmis-admin" "$keys/cmis-operator"
         exit
     fi
+    case "${2:-}" in
+        --grouped-prepare-failure)
+            python3 /workspace/tests/integration/netconf_grouped_prepare.py verify "$keys/prepare-fault" \
+                "$keys/adapter.log" "$keys/cmis-admin" "$keys/cmis-operator"
+            exit
+            ;;
+        --restore-frontend-failure)
+            python3 /workspace/tests/integration/restore_failure.py verify-frontend "$keys/restore-fault" \
+                "$keys/adapter.log" "$CMIS_NETCONF_PIDFILE" "$keys/cmis-admin" "$keys/cmis-operator"
+            exit
+            ;;
+        --restore-failure)
+            python3 /workspace/tests/integration/restore_failure.py verify "$keys/restore-fault" netconf \
+                "$keys/adapter.log" "$keys/cmis-admin" "$keys/cmis-operator"
+            exit
+            ;;
+        --restore-restart|--multiport-restore-restart|--register-restart)
+            python3 /workspace/tests/integration/controller_restart.py verify "$keys/restore-fault" "${2#--}" \
+                "$keys/adapter.log" "$keys/cmis-admin" "$keys/cmis-operator"
+            exit
+            ;;
+    esac
     set -- "${2:-}"
     if [ "$1" = "--restart" ]; then
         set -- --restart-pid "$adapter" --restart-log "$keys/adapter.log"

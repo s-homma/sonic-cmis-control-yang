@@ -1,7 +1,7 @@
 """Check policy transactions, write guards and audit records over both protocols."""
 
 import base64
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from functools import partial
 import http.client
 import json
@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import ssl
 import sys
+from time import sleep
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
@@ -19,13 +20,28 @@ from examples.netconf_demo import CONTROL, IF, NC, RPC, check, element
 DEFAULT = "default-policy"
 READ = "remote-read-allowed-pages"
 WRITE = "remote-write-allowed-pages"
-INTERFACE = f'<interfaces xmlns="{IF}"><interface><name>Ethernet0</name>{{}}</interface></interfaces>'
+PORTS = ("Ethernet0", "Ethernet4")
+ALIAS = "Ethernet1"
+
+
+def interface_tree(contents, ports=("Ethernet0",)):
+    entries = "".join(f"<interface><name>{name}</name>{contents(name) if callable(contents) else contents}</interface>"
+                      for name in ports)
+    return f'<interfaces xmlns="{IF}">{entries}</interfaces>'
 
 
 def serve(mode, marker):
     from integration.sonic import emulator_server
 
     emulator_server.require_container_isolation()
+    with ExitStack() as stack:
+        if os.environ.get("CMIS_TEST_MULTI_PORT") == "1":
+            fixture = partial(emulator_server.EmulatorFixture, {PORTS[0]: 1, ALIAS: 1, PORTS[1]: 2})
+            stack.enter_context(patch.object(emulator_server, "EmulatorFixture", fixture))
+        run_fault_server(emulator_server, mode, marker)
+
+
+def run_fault_server(emulator_server, mode, marker):
     if mode == "netconf":
         from integration.yang_server import adapter
         from integration.yang_server.failure_harness import configure
@@ -67,89 +83,109 @@ def serve(mode, marker):
         emulator_server.main()
 
 
-def netconf_client(stack, admin_key, operator_key):
+def netconf_session(stack, user, key):
     from ncclient import manager
+
+    return stack.enter_context(manager.connect(host="127.0.0.1", port=830, hostkey_verify=True,
+                                               allow_agent=False, look_for_keys=False, timeout=10,
+                                               username=user, key_filename=key))
+
+
+def expect_netconf(action, rejected, error=None):
     from ncclient.operations import RPCError
+
+    try:
+        reply = action()
+    except RPCError as reply:
+        if rejected:
+            if error is not None:
+                check((reply.type, reply.tag), error)
+            return None
+        raise
+    check(rejected, False)
+    return ET.fromstring(reply.xml)
+
+
+def netconf_operator_rpc(operator):
     from ncclient.xml_ import to_ele
 
-    common = dict(host="127.0.0.1", port=830, hostkey_verify=True, allow_agent=False,
-                  look_for_keys=False, timeout=10)
-    admin = stack.enter_context(manager.connect(username="cmis-admin", key_filename=admin_key, **common))
-    operator = stack.enter_context(manager.connect(username="cmis-operator", key_filename=operator_key, **common))
+    def rpc(bank, data=None, *, denied=False, page=176, offset=128, error=None, port="Ethernet0"):
+        operation = "read" if data is None else "write"
+        body = "<size>2</size>" if data is None else f"<data>{data}</data>"
+        query = (f'<cmis-{operation} xmlns="{RPC}"><interface-name>{port}</interface-name>'
+                 f"<page>{page}</page><bank>{bank}</bank><offset>{offset}</offset>{body}</cmis-{operation}>")
+        reply = expect_netconf(lambda: operator.dispatch(to_ele(query)), denied or error is not None, error)
+        if reply is None:
+            return None
+        fields = ("data",) if data is None else ("status", "post-write-value")
+        return {name: value for name in fields if (value := element(reply, RPC, name)) is not None}
 
-    def expect(action, rejected, error=None):
-        try:
-            reply = action()
-        except RPCError as reply:
-            if rejected:
-                if error is not None:
-                    check((reply.type, reply.tag), error)
-                return None
-            raise
-        check(rejected, False)
-        return ET.fromstring(reply.xml)
+    return rpc
 
-    def edit(leaf, value, *, abort=False):
-        if leaf == DEFAULT:
-            body = f"<{leaf}>{value}</{leaf}>"
-        else:
-            delete = f' xmlns:nc="{NC}" nc:operation="delete"' if value is None else ""
-            body = f"<{leaf}{delete}><page-num>176</page-num></{leaf}>"
-        node = f'<cmis-control xmlns="{CONTROL}">{body}</cmis-control>'
-        config = f'<config xmlns="{NC}">{INTERFACE.format(node)}</config>'
-        expect(lambda: admin.edit_config(target="running", config=config), abort)
 
-    def policy():
-        tree = ET.fromstring(admin.get_config("running", ("subtree", INTERFACE.format(""))).xml)
+def netconf_client(stack, admin_key, operator_key):
+    admin = netconf_session(stack, "cmis-admin", admin_key)
+    operator = netconf_session(stack, "cmis-operator", operator_key)
+
+    def edit(leaf, value, *, abort=False, port="Ethernet0", also=(), denied=False, page_overrides=None):
+        def node(name):
+            if leaf == DEFAULT:
+                body = f"<{leaf}>{value}</{leaf}>"
+            else:
+                page = (page_overrides or {}).get(name, 176)
+                delete = f' xmlns:nc="{NC}" nc:operation="delete"' if value is None else ""
+                body = f"<{leaf}{delete}><page-num>{page}</page-num></{leaf}>"
+            return f'<cmis-control xmlns="{CONTROL}">{body}</cmis-control>'
+
+        config = f'<config xmlns="{NC}">{interface_tree(node, (port, *also))}</config>'
+        expect_netconf(lambda: admin.edit_config(target="running", config=config), abort or denied)
+
+    def policy(port="Ethernet0"):
+        tree = ET.fromstring(admin.get_config("running", ("subtree", interface_tree("", (port,)))).xml)
 
         def pages(leaf):
             return tuple(int(row.findtext(f"{{{CONTROL}}}page-num")) for row in tree.iter(f"{{{CONTROL}}}{leaf}"))
 
         return element(tree, CONTROL, DEFAULT) or "read-only", pages(READ), pages(WRITE)
 
-    def rpc(bank, data=None, *, denied=False, page=176, offset=128, error=None):
-        operation = "read" if data is None else "write"
-        body = "<size>2</size>" if data is None else f"<data>{data}</data>"
-        query = (f'<cmis-{operation} xmlns="{RPC}"><interface-name>Ethernet0</interface-name>'
-                 f"<page>{page}</page><bank>{bank}</bank><offset>{offset}</offset>{body}</cmis-{operation}>")
-        reply = expect(lambda: operator.dispatch(to_ele(query)), denied or error is not None, error)
-        if reply is None:
-            return None
-        fields = ("data",) if data is None else ("status", "post-write-value")
-        return {name: value for name in fields if (value := element(reply, RPC, name)) is not None}
-
     def register(bank, data, *, create=False, denied=False):
         delete = f' xmlns:nc="{NC}" nc:operation="delete"' if data is None else ""
         value = "" if data is None else f"<value><offset>128</offset><size>2</size><value-data>{data}</value-data></value>"
         node = (f'<cmis-control xmlns="{CONTROL}"><cmis-page{delete}><page-num>176</page-num>'
                 f"<bank>{bank}</bank>{value}</cmis-page></cmis-control>")
-        config = f'<config xmlns="{NC}">{INTERFACE.format(node)}</config>'
-        expect(lambda: operator.edit_config(target="running", config=config), denied)
+        config = f'<config xmlns="{NC}">{interface_tree(node)}</config>'
+        expect_netconf(lambda: operator.edit_config(target="running", config=config), denied)
 
-    def register_data(bank):
-        tree = ET.fromstring(operator.get_config("running", ("subtree", INTERFACE.format(""))).xml)
+    def register_data(bank, *, missing=False):
+        tree = ET.fromstring(operator.get_config("running", ("subtree", interface_tree(""))).xml)
         for page in tree.iter(f"{{{CONTROL}}}cmis-page"):
             if page.findtext(f"{{{CONTROL}}}bank") == str(bank):
+                check(missing, False)
                 return element(page, CONTROL, "value-data")
         return None
 
-    return edit, policy, rpc, register, register_data
+    return edit, policy, netconf_operator_rpc(operator), register, register_data
 
 
 def restconf_client(stack, cert):
     session = http.client.HTTPSConnection("127.0.0.1", 8443, timeout=6,
                                           context=ssl.create_default_context(cafile=cert))
     stack.callback(session.close)
-    root = "/restconf/data/ietf-interfaces:interfaces/interface=Ethernet0/ietf-cmis-control:cmis-control"
+    def control(port):
+        return f"/restconf/data/ietf-interfaces:interfaces/interface={port}/ietf-cmis-control:cmis-control"
+
+    root = control("Ethernet0")
     credentials = {"admin": os.environ["CMIS_TEST_REST_ADMIN"], "operator": os.environ["CMIS_TEST_REST_OPERATOR"]}
 
-    def request(method, path, expected, role, body=None, *, error_tag=None):
+    def request(method, path, expected, role, body=None, *, error_tag=None, allow_rate_limit=False):
         auth = base64.b64encode(credentials[role].encode()).decode("ascii")
         media = "application/yang-data+json"
         session.request(method, path, None if body is None else json.dumps(body),
                         {"Authorization": f"Basic {auth}", "Accept": media, "Content-Type": media})
         with session.getresponse() as response:
             payload = response.read()
+            if allow_rate_limit and response.status == 503 and b"RATE_LIMIT" in payload:
+                return None
             if response.status != expected:
                 raise AssertionError(f"{method} {path}: expected {expected}, got {response.status}: {payload!r}")
         if error_tag is not None:
@@ -157,44 +193,48 @@ def restconf_client(stack, cert):
             check(error["error-tag"], error_tag)
         return json.loads(payload) if payload and expected < 300 else None
 
-    def edit(leaf, value, *, abort=False):
-        path = f"{root}/{leaf}" + ("" if leaf == DEFAULT else "=176")
+    def edit(leaf, value, *, abort=False, port="Ethernet0", denied=False, status=None):
+        path = f"{control(port)}/{leaf}" + ("" if leaf == DEFAULT else "=176")
         body = value if leaf == DEFAULT else [{"page-num": 176}]
+        failure = status or (409 if abort else 403 if denied else None)
         if value is None:
-            request("DELETE", path, 409 if abort else 204, "admin")
+            request("DELETE", path, failure or 204, "admin")
         else:
-            request("PUT", path, 409 if abort else (204 if leaf == DEFAULT else 201), "admin",
+            request("PUT", path, failure or (204 if leaf == DEFAULT else 201), "admin",
                     {f"ietf-cmis-control:{leaf}": body})
 
-    def policy():
-        result = request("GET", f"{root}?content=config", 200, "admin")["ietf-cmis-control:cmis-control"]
+    def policy(port="Ethernet0"):
+        result = request("GET", f"{control(port)}?content=config", 200, "admin")["ietf-cmis-control:cmis-control"]
         pages = tuple(tuple(row["page-num"] for row in result[leaf]) for leaf in (READ, WRITE))
         return result[DEFAULT], *pages
 
-    def rpc(bank, data=None, *, denied=False, page=176, offset=128, error=None):
+    def rpc(bank, data=None, *, denied=False, page=176, offset=128, error=None, port="Ethernet0",
+            allow_rate_limit=False):
         operation = "read" if data is None else "write"
-        inputs = {"interface-name": "Ethernet0", "page": page, "bank": bank, "offset": offset}
+        inputs = {"interface-name": port, "page": page, "bank": bank, "offset": offset}
         inputs.update({"size": 2} if data is None else {"data": data})
         status, tag = error if error is not None else (403 if denied else 200, None)
         result = request("POST", f"/restconf/operations/ietf-cmis-control-rpc:cmis-{operation}",
-                         status, "operator", {"ietf-cmis-control-rpc:input": inputs}, error_tag=tag)
+                         status, "operator", {"ietf-cmis-control-rpc:input": inputs}, error_tag=tag,
+                         allow_rate_limit=allow_rate_limit)
         return None if result is None else result["ietf-cmis-control-rpc:output"]
 
-    def register(bank, data, *, create=False, denied=False):
+    def register(bank, data, *, create=False, denied=False, status=None):
         page = f"{root}/cmis-page=176,{bank}"
         if data is None:
             request("DELETE", page, 204, "operator")
         elif create:
             body = {"ietf-cmis-control:cmis-page": [{"page-num": 176, "bank": bank, "value": [
                 {"offset": 128, "size": 2, "value-data": data}]}]}
-            request("PUT", page, 403 if denied else 201, "operator", body)
+            request("PUT", page, status or (403 if denied else 201), "operator", body)
         else:
-            request("PATCH", f"{page}/value=128/value-data", 403 if denied else 204, "operator",
+            request("PATCH", f"{page}/value=128/value-data", status or (403 if denied else 204), "operator",
                     {"ietf-cmis-control:value-data": data})
 
-    def register_data(bank):
-        result = request("GET", f"{root}/cmis-page=176,{bank}/value=128/value-data?content=config", 200, "operator")
-        return result["ietf-cmis-control:value-data"]
+    def register_data(bank, *, missing=False):
+        result = request("GET", f"{root}/cmis-page=176,{bank}/value=128/value-data?content=config",
+                         404 if missing else 200, "operator")
+        return None if missing else result["ietf-cmis-control:value-data"]
 
     return edit, policy, rpc, register, register_data
 
@@ -364,18 +404,134 @@ def verify_registers(client):
     print("Datastore edits reached both virtual banks; revocation restored both defaults and denied further edits")
 
 
+def verify_multiport(client, marker, log, mode):
+    edit, policy, rpc, *_ = client
+    first, second = PORTS
+    defaults = ("AAE=", "AAE=")
+    modified = {first: ("AQM=", "AQc="), second: ("Agg=", "Agk=")}
+    additional = {"also": (second,)} if mode == "netconf" else {}
+
+    def calls():
+        return log.read_text().count("Platform API write request=")
+
+    def grant(port, expected):
+        check(policy(port), ("read-only", (), (176,) if expected else ()))
+
+    def values(port, expected):
+        check(tuple(rpc(bank, port=port)["data"] for bank in (0, 1)), expected)
+
+    def abort(value):
+        marker.write_text("abort", encoding="ascii")
+        edit(WRITE, value, port=first, abort=True, **additional)
+        check(marker.exists(), False)
+
+    before = calls()
+    abort(176)
+    for port in PORTS:
+        grant(port, False)
+        values(port, defaults)
+    check(calls() - before, 0)
+
+    edit(WRITE, 176, port=first, **additional)
+    if mode == "restconf":
+        edit(WRITE, 176, port=second)
+    for port, data in modified.items():
+        grant(port, True)
+        for bank, value in enumerate(data):
+            check(rpc(bank, value, port=port), {"status": "success", "post-write-value": value})
+
+    before = calls()
+    edit(WRITE, 176, port=ALIAS, denied=True)
+    grant(ALIAS, False)
+    for bank in (0, 1):
+        check(rpc(bank, "/w==", port=ALIAS), {"status": "not-permitted"})
+    values(ALIAS, modified[first])
+    values(second, modified[second])
+    check(calls() - before, 0)
+    print("Conflicting alias grant and writes rejected; the alias read the same slot")
+
+    before = calls()
+    abort(None)
+    for port, data in modified.items():
+        grant(port, True)
+        values(port, data)
+    check(calls() - before, 8 if mode == "netconf" else 4)
+    print("Confirmed abort preserved both grants and all four values")
+
+    edit(WRITE, None, port=first, **additional)
+    grant(first, False)
+    values(first, defaults)
+    if mode == "restconf":
+        grant(second, True)
+        values(second, modified[second])
+        edit(WRITE, None, port=second)
+    grant(second, False)
+    values(second, defaults)
+    print("Committed return restored all four bank values")
+
+
+def verify_wire_load(cert, log):
+    from integration.sonic.emulator_server import require_container_isolation
+    from revoke_under_load import report, verify_revoke_under_load
+
+    require_container_isolation()
+
+    @contextmanager
+    def open_client():
+        with ExitStack() as stack:
+            _, _, rpc, *_ = restconf_client(stack, cert)
+
+            def request(bank, write):
+                output = rpc(bank, "AQc=" if write else None, allow_rate_limit=True)
+                if output is None:
+                    return "rate-limit"
+                return output["status"] if write else "success"
+
+            yield request
+
+    with ExitStack() as stack:
+        edit, policy, rpc, *_ = restconf_client(stack, cert)
+        edit(WRITE, 176)
+        for bank in (0, 1):
+            check(rpc(bank, "AQM="), {"status": "success", "post-write-value": "AQM="})
+
+        def calls():
+            return log.read_text().count("Platform API write request=")
+
+        writes_at_return = []
+
+        def revoke():
+            edit(WRITE, None)
+            writes_at_return.append(calls())
+
+        elapsed, by_bank = verify_revoke_under_load(open_client, revoke)
+        check(writes_at_return, [calls()])
+        check(policy(), ("read-only", (), ()))
+        sleep(0.4)
+        for bank in (0, 1):
+            check(rpc(bank), {"data": "AAE="})
+        report(elapsed, by_bank)
+        print("HTTPS return restored both banks; zero Platform API writes after return")
+
+
 if __name__ == "__main__":
     action, path, *arguments = sys.argv[1:]
     purpose, mode = action.split("-", 1)
     if purpose == "serve":
         del sys.argv[1:3]
         serve(mode, Path(path))
+    elif action == "load-restconf":
+        log, = arguments
+        verify_wire_load(path, Path(log))
     else:
         connect = {"netconf": netconf_client, "restconf": restconf_client}[mode]
         with ExitStack() as stack:
             if purpose == "check":
                 log, *connection = arguments
                 verify(connect(stack, *connection), Path(path), Path(log))
+            elif purpose == "multiport":
+                log, *connection = arguments
+                verify_multiport(connect(stack, *connection), Path(path), Path(log), mode)
             elif purpose == "guard":
                 verify_guards(connect(stack, *arguments), Path(path), mode, arguments)
             elif purpose == "register":

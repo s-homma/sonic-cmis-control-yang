@@ -217,3 +217,81 @@
 - Added canonical `cmis-page/value/value-data` edits for the two-byte range at offset 128 in both banks of B0h. An existing delegation and the operator role are required for a write. Preparation closes the slot gate. Commit verifies the prepared bytes, and confirmed abort restores the previous bytes on the same insertion. Uncertain outcomes keep the grant suspended.
 - The Pi passed 12 unit, 55 integration, five Go and YANG checks. The NETCONF adapter test confirmed commit, abort and record deletion. The RESTCONF bridge test used real isolated Redis and the pinned Platform API and confirmed commit, compensation after a WATCH conflict, and both-bank return. [Test results](test-results.md#direct-datastore-register-edit-checkpoint)
 - The operator rebuilt the RESTCONF images on the Pi and passed both live datastore checks and both writable RPC regressions. Each wire client created and updated both configured bank values, confirmed the separate EEPROM read-back, and observed restoration and edit denial after revocation. Matched all seven Docker files and the executable source checksums. [Wire results](test-results.md#direct-datastore-register-edit-checkpoint)
+
+## Two-port alias and Platform API range checkpoint
+
+- The Pi verified the whole-image write matrix for both slots and both banks and rejected five altered synthetic profiles before the pinned writer. All 12 unit, 57 integration and five Go checks passed, along with YANG validation.
+- Verified the NETCONF adapter's two-slot rollback with a shared alias. A confirmed abort restored all four prior values and kept both grants. Committed return restored all four defaults.
+- Both isolated wire checks passed. NETCONF verified a grouped two-slot transaction and RESTCONF verified isolation between the per-port edits after an abort and a committed return. Both denied a conflicting alias grant and its writes, and restored all four bank values. [Test evidence](test-results.md#two-port-alias-and-platform-range-checkpoint)
+
+## Return under continuous operator load
+
+- Two clients continued ordinary reads and writes to a verified virtual slot on the Pi while the administrator revoked the grant. The reserved Unix socket completed return in 3.0, 4.3 and 4.5 ms across three trials. Each trial denied 24 writes started after return, issued zero subsequent Platform API writes and verified both restored banks.
+- All three component runs passed 12 unit tests, 58 integration tests, five Go checks and YANG validation. The combined Docker run passed all seven cases. The HTTPS return took 137.4 ms. All 14 writes started after return were denied, 16 reads succeeded and the Platform API saw zero further writes. The recovery and security gaps remain in the acceptance review. [Test evidence](test-results.md#return-under-continuous-operator-load) · [Remaining acceptance work](level4-acceptance.md#remaining-acceptance-work)
+
+## NETCONF recovery during bank restoration
+
+- Exercised real NETCONF policy removal on the Pi with test-only controller termination after verified restoration of bank 0, after bank 1 and immediately after the Sysrepo commit. The supervisor reopened the same virtual fixture in all three cases.
+- Before commit, `running` retained the grant and the replacement suspended it. The retry after bank 0 wrote only bank 1. The retry after bank 1 made no write. A committed removal stayed committed, and startup verified both defaults without replay. [NETCONF recovery results](test-results.md#netconf-recovery-during-bank-restoration)
+- The restoration restart and four NETCONF and RESTCONF restart and direct-edit Docker checks passed. Pi component verification passed 12 unit tests, 58 integration tests, five Go checks and YANG validation. [Remaining acceptance work](level4-acceptance.md#remaining-acceptance-work)
+
+## Grouped NETCONF return during controller restart
+
+- Added a two-slot variant of the authenticated NETCONF restoration check for `Ethernet0` and `Ethernet4`. The client compares both `running` entries and all four banks, and checks the slot and offset of every restoration write. The three interruption points are after both banks of slot 1, after bank 0 of slot 2, and in the Sysrepo DONE callback before publication.
+- The Pi passed all three interruption cases. Both slots denied writes after restart. The two pre-commit retries touched only the pending banks of the second slot, with two writes and one write respectively. The committed removal stayed in effect with zero additional writes. All four banks finished at the host defaults. [Grouped restart results](test-results.md#grouped-netconf-return-during-controller-restart)
+- The Pi passed the grouped restart and all three wire regressions, 12 unit tests, 58 integration tests, five Go checks and YANG validation without skips. All six wire artifacts matched the reported checksums. [Remaining acceptance work](level4-acceptance.md#remaining-acceptance-work)
+
+## NETCONF direct register edit during controller restart
+
+- The Pi passed three controller exits during a direct B0h bank 0 edit. `running` kept the previous value until Sysrepo committed. The EEPROM kept the value already applied when the worker exited. Start-up issued no write and the retained grant was suspended for direct edits and RPC writes on both banks. Administrative return restored both defaults. [Direct edit recovery](test-results.md#netconf-direct-register-edit-during-controller-restart)
+- Three wire regressions, 12 unit tests, 58 integration tests, five Go checks and YANG validation passed. All six wire artifacts matched the Pi checksums.
+
+## RESTCONF direct register edit during controller restart
+
+- Added the HTTPS restart check for a direct B0h bank 0 edit. It exercises controller exit before the Platform API call, after verified read-back, and after Redis EXEC before the bridge reply. The client checks the HTTP response, the saved register values, the virtual EEPROM, and administrative return.
+- All three interruptions returned HTTP 502. The read-back stop left the prior CONFIG_DB value and the requested EEPROM value. After EXEC both held the requested value. Startup issued no write, both banks denied direct edits and RPC writes, and administrative return restored both defaults. [RESTCONF recovery results](test-results.md#restconf-direct-register-edit-during-controller-restart)
+- The new HTTPS check and three wire regressions passed. The Pi also passed 12 unit tests, 58 integration tests, five Go checks and YANG validation without skips. All six wire artifacts matched the reported checksums. [Remaining acceptance work](level4-acceptance.md#remaining-acceptance-work)
+
+## Bank restoration failure over NETCONF and RESTCONF
+
+- The Pi passed both failure positions over each protocol. The test forced the verified virtual writer to return `False` once without changing the selected bank. NETCONF returned an RPC error and RESTCONF returned HTTP 502. The retained grant stayed suspended and both banks denied operator and guarded host writes.
+- Administrative retry wrote both banks after a bank 0 failure and only bank 1 after a bank 1 failure. Both banks held their defaults before guarded host writes resumed. [Bank restoration failure results](test-results.md#bank-restoration-failure-over-netconf-and-restconf)
+- Both failure suites and the three Docker regressions passed, along with 12 unit tests, 58 integration tests, five Go checks and YANG validation. All seven wire artifacts matched the recorded checksums. [Remaining acceptance work](level4-acceptance.md#remaining-acceptance-work)
+
+## Repeated failures and partial writes during bank restoration
+
+- Both wire protocols passed two consecutive returns with a no-effect writer failure, and a return that wrote the first byte before reporting failure, at each of the two banks. After every failed edit the retained grant stayed suspended and writes to both banks were denied. The successful retry restored only the banks still different from their defaults. [Repeated failures and partial writes](test-results.md#repeated-failures-and-partial-writes-during-bank-restoration)
+- Both expanded checks and three Docker regressions passed, along with 12 unit tests, 58 integration tests, five Go checks and YANG validation. All seven wire artifacts matched the recorded checksums. [Remaining acceptance work](level4-acceptance.md#remaining-acceptance-work)
+
+## NETCONF frontend loss during a failed return
+
+- Added an isolated wire test that stops Netopeer2 after a one-byte effect and failure on bank 1, before the control worker returns the edit error. The test reconnects and checks the retained grant, denied writes, unchanged controller and xcvrd processes, and the exact bank restored on retry.
+- The first wire run reached the recovery assertions and failed when the client tried to close the interrupted sessions. Fixed the test teardown and reran on the Pi. Reconnection retained the suspended grant and partial bank value without another write. The administrator restored bank 1 with one call, and both guarded host probes succeeded. [Combined fault results](test-results.md#netconf-frontend-loss-during-a-failed-return)
+- The corrected check and all three wire regressions passed. The Pi also passed 12 unit tests, 58 integration tests, five Go checks and YANG validation. All six wire artifacts from each run matched their checksums. [Remaining acceptance work](level4-acceptance.md#remaining-acceptance-work)
+
+## RESTCONF frontend loss during a failed return
+
+- The Pi stopped the disposable HTTPS frontend after a partial bank 1 restoration failed and before the management reply. The replacement retained the Redis row and the partial EEPROM value, denied writes to both banks, and issued no Platform API writes on reconnect. The explicit retry advanced the revision once, removed the grant and restored bank 1 with one call. Controller, xcvrd and Redis identities were retained. [RESTCONF combined fault results](test-results.md#restconf-frontend-loss-during-a-failed-return)
+- The new check and all three wire regressions passed. The Pi also passed 12 unit tests, 58 integration tests, five Go checks and YANG validation. All six wire artifacts matched their checksums. [Remaining acceptance work](level4-acceptance.md#remaining-acceptance-work)
+
+## NETCONF grouped grant with a second-slot preparation failure
+
+- The Pi passed F01 with one authenticated grouped NETCONF edit. The first slot recorded its prospective owner, then the test hook failed the second slot's record while both host gates were closed. Neither grant reached `running`. Both host gates recovered, the four bank values stayed at their defaults, and the controller issued zero Platform API writes during the failed addition and operator denials. A fresh grouped addition and return succeeded. [Grouped preparation failure results](test-results.md#netconf-grouped-grant-with-a-second-slot-preparation-failure)
+- The new check and all three multiport wire regressions passed. The Pi also passed 12 unit tests, 58 integration tests, five Go checks and YANG validation. All six wire artifacts matched their checksums. [Remaining acceptance work](level4-acceptance.md#remaining-acceptance-work)
+
+## NETCONF grouped grant eligibility and host readiness
+
+- Extended the grouped addition test to simulate ineligibility and host readiness failure on the second virtual slot, and to send a mixed B0h and CDB 9Fh candidate. The checks record the host gate transitions, running policy, both banks on both slots and controller write counts. The existing delegation record failure remains in the wire run.
+- The expanded check passed all four rejections over authenticated NETCONF. Ineligibility and the CDB candidate left both host gates unchanged. The readiness failure closed and restored only the first gate. Neither grant persisted in any case. Controller writes were zero, all host probes succeeded and the valid grouped retry and return passed. [Grouped admission results](test-results.md#netconf-grouped-grant-eligibility-and-host-readiness)
+- All three wire regressions and 12 unit tests, 58 integration tests, five Go checks and YANG validation passed. All six wire artifacts matched the reported checksums. [Remaining acceptance work](level4-acceptance.md#remaining-acceptance-work)
+
+## RESTCONF return under load across aliases and slots
+
+- Added three bounded HTTPS trials with the same-slot names `Ethernet0` and `Ethernet1` and the separate `Ethernet4` slot, using both banks on each. The test alternates which name owns the revoked grant and checks the physical writer's slot records after return.
+- All three Pi trials passed. Administrative return took 120.7–122.1 ms. In each trial, both names for the returned slot denied five writes each, with zero additional Platform API writes to that slot. The still-delegated slot accepted five writes and reached both banks. [Multiport load results](test-results.md#restconf-return-under-load-across-aliases-and-slots)
+- The three wire regressions passed, along with 12 unit tests, 58 integration tests, five Go checks and YANG validation. All six wire artifacts matched the recorded checksums. [Remaining acceptance work](level4-acceptance.md#remaining-acceptance-work)
+
+## NETCONF return under load across aliases and slots
+
+- Reused the two-slot RESTCONF schedule for NETCONF over authenticated SSH. Three operator sessions alternate reads and writes on `Ethernet0`, `Ethernet1` and `Ethernet4`. The check compares both names for the returned slot, both banks of the still-delegated peer and Platform API writes after the acknowledgement.
+- The staged Pi source passed 12 unit tests, 58 integration tests, five Go checks and YANG validation without skips. The NETCONF load case and three wire regressions await an interactive Docker run. [Remaining acceptance work](level4-acceptance.md#remaining-acceptance-work)

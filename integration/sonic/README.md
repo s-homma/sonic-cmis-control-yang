@@ -102,9 +102,33 @@ With the same images and mounts, pass `--netconf-policy-parity` or `--restconf-p
 
 The `--netconf-guard-audit` and `--restconf-guard-audit` modes check allowed and protected ranges, the protocol error response for an unadvertised bank, and correlation between structured service records and Platform API calls. [Guard and audit results](../../docs/test-results.md#write-guard-error-responses-and-audit-correlation)
 
+The `--netconf-multiport-policy` and `--restconf-multiport-policy` modes use two virtual slots. `Ethernet0` and `Ethernet1` share the first slot. They check denial of a conflicting alias grant and restoration on both banks of both slots. The NETCONF mode sends a grouped edit, and the RESTCONF mode checks isolation between per-port edits. [Multiport checkpoint](../../docs/test-results.md#two-port-alias-and-platform-range-checkpoint)
+
+The `--netconf-grouped-prepare-failure` mode checks grouped rejection during second-slot eligibility, host readiness and delegation recording, and when the edit combines B0h and a protected CDB page. The client checks the running policy, host gate transitions, all four banks and a fresh grouped retry. [Grouped admission results](../../docs/test-results.md#netconf-grouped-grant-eligibility-and-host-readiness)
+
+The `--restconf-revoke-under-load` mode checks administrative return during a bounded eight-second mix of ordinary read and write requests from two authenticated clients to one virtual slot. It checks that writes issued after return are denied, that no further Platform API write occurs and that both banks hold their host defaults. [Continuous-load results](../../docs/test-results.md#return-under-continuous-operator-load)
+
+The `--restconf-multiport-revoke-under-load` mode runs three bounded trials with independent HTTPS clients on `Ethernet0`, `Ethernet1` and `Ethernet4`. It alternates the grant owner between the two names sharing a slot, revokes that grant while traffic continues, and checks that further Platform API writes are confined to the still-delegated second slot. [Alias and multiport load results](../../docs/test-results.md#restconf-return-under-load-across-aliases-and-slots)
+
+The `--netconf-multiport-revoke-under-load` mode uses the same schedule over authenticated SSH and checks the running configuration after each return.
+
+The `--netconf-restore-restart` mode checks recovery after the test controller exits during a real NETCONF return. It verifies the running policy, both banks, write denial and the number of calls made on administrative retry. [NETCONF restoration recovery](../../docs/test-results.md#netconf-recovery-during-bank-restoration)
+
+The `--netconf-multiport-restore-restart` mode removes the delegations for `Ethernet0` and `Ethernet4` in one edit. It stops the test controller after the first slot has restored both banks, after the second slot has restored bank 0, and after Sysrepo commits removal. The client checks all four bank values and the exact slot and offset of each write during return and administrative retry. [Grouped restart results](../../docs/test-results.md#grouped-netconf-return-during-controller-restart)
+
+The `--netconf-restore-failure` and `--restconf-restore-failure` modes make the virtual Platform API writer return `False` during administrative return. Each mode checks a single failure, two consecutive failures and a failure after a one-byte effect at each bank. It observes the host and operator write gates and verifies the restoration ranges on each attempt. [Bank restoration failure results](../../docs/test-results.md#bank-restoration-failure-over-netconf-and-restconf) · [Repeated failures and partial writes](../../docs/test-results.md#repeated-failures-and-partial-writes-during-bank-restoration)
+
+The `--netconf-restore-frontend-failure` mode stops Netopeer2 after a bank 1 partial write fails and before the pending return replies. It reconnects to a replacement frontend, checks the retained policy and both virtual bank values, and verifies the write counts during administrative retry. [Combined fault results](../../docs/test-results.md#netconf-frontend-loss-during-a-failed-return)
+
+The `--restconf-restore-frontend-failure` mode stops the disposable HTTPS frontend at the same boundary. It confirms the Redis row is unchanged after reconnection and checks the new transaction and exact EEPROM write on retry. [RESTCONF combined fault results](../../docs/test-results.md#restconf-frontend-loss-during-a-failed-return)
+
 ### Edit a register through configuration
 
 The writable emulator exposes a `cmis-page` entry for configuration edits on each bank of vendor page B0h. The supported `value` key is offset 128, with `size` 2. An administrator first adds page 176 to the interface's write allowlist. The authenticated operator can then create or edit the entry. The server prepares the edit under a closed slot gate, verifies the bytes and reopens the grant after commit. On a confirmed abort it restores the previous bytes. A failed or uncertain restoration keeps the grant suspended.
+
+The `--netconf-register-restart` coexistence mode stops the test controller during a direct edit before the Platform API call, after verified read-back and after Sysrepo commit. It compares the configured value with the virtual EEPROM, checks write denial on both banks and verifies administrative return. [Direct edit restart results](../../docs/test-results.md#netconf-direct-register-edit-during-controller-restart)
+
+The `--restconf-register-restart` mode applies the same checks over HTTPS. Its final stop follows a successful Redis EXEC, before the bridge finalizes the edit or sends the reply. The client checks HTTP 502, then reads the saved register value and the virtual EEPROM separately. [RESTCONF direct edit restart results](../../docs/test-results.md#restconf-direct-register-edit-during-controller-restart)
 
 Over NETCONF, use `edit-config` targeting `running` to create a `cmis-page` with `page-num` 176 and the chosen `bank`. Include a `value` entry with `offset` 128, `size` 2 and the Base64 `value-data`. Use `get-config` to read the committed configuration value. The NETCONF launcher applies the register deviation in mock and read-only modes.
 

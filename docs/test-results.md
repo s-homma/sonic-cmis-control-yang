@@ -424,3 +424,254 @@ The recovered component logs and executable source matched the Pi checksums. The
 Both clients verified that an operator edit was denied before delegation. After delegation, each created and updated `cmis-page/value/value-data` for both B0h banks at offset 128 with size 2. Each checked the configured value through the datastore and independently verified the virtual EEPROM through `cmis-read`. Revocation restored both defaults and denied subsequent edits. The operator could delete the configured entries after revocation. The component results above cover abort and compensation for this path.
 
 All seven recovered Docker files matched the operator's checksums, and the executable source matched the recorded Pi snapshot. The Docker summary SHA-256 was `f551ee044c9df523efc4c7a95aae72e32702cad4aeb8a054bf83745dd26881ee`. The rebuilt RESTCONF coexistence image manifest list digest was `sha256:6d16d783311d69e13a1f6eb5d39b548c80f6e486b1c579c301356f20d2783a74`.
+
+### Two-port alias and Platform API range checkpoint
+
+The ARM64 Pi passed 12 unit tests, 57 integration tests, five Go checks and YANG validation without skips. The range test issued all 12 combinations of slot, bank and write shape on B0h. The shapes were a one-byte write at offset 128, a one-byte write at offset 129 and a two-byte write at offsets 128–129. Each write returned verified bytes and both complete fixture images matched the expected contents. This includes the sentinel at offset 51456 and the inactive slot. A separate alias transfer selected the same physical slot.
+
+The fixture rejected five deliberately altered profiles before the Platform API writer. These covered a non-CMIS identifier, flat memory and one-bank, four-bank or unsupported bank advertisements. The first test attempt tried to read the altered fixture through its checked opener and received the expected profile refusal before reaching the write assertion. The corrected test compared the contents of the private synthetic file directly, while the write attempt continued to use the unmodified production guard. All rejected attempts left the file unchanged.
+
+The NETCONF adapter component test used simulated Sysrepo notifications and the pinned Platform API. A two-slot addition aborted with no effective grants. A conflicting alias grant was rejected. Preparing removal made four provisional restores and blocked writes on both slots. Confirmed abort made four compensation writes and preserved all four bank values. A later committed return restored all four defaults.
+
+The operator ran both isolated ARM64 protocol cases. In both, `Ethernet0` and `Ethernet1` shared one virtual slot, and `Ethernet4` used the other. The alias read the shared value. A competing grant and alias writes were rejected without a Platform API write. Committed return restored the four host defaults.
+
+The NETCONF case passed in 7 seconds. One `edit-config` grouped the two grants. A confirmed Sysrepo abort of grouped return preserved both grants and all four values after four provisional restores and four compensation writes. The RESTCONF case passed in 15 seconds. Each edit addressed one port. The rejected return on the first port issued four Platform API writes for restore and compensation, and the other port kept its grant and values. Returning the first port successfully also left the second port unchanged until its own return.
+
+The executable source and recovered logs matched the Pi checksums. The first component snapshot manifest SHA-256 was `78abd490b386dbe35f4da1bf46bc19ea8cbeb1befd3e1c46520e80af8cef7ffd`. [Final wire-run evidence](#return-under-continuous-operator-load)
+
+### Return under continuous operator load
+
+Two Unix-socket clients submitted ordinary reads and writes to both banks of the same B0h virtual slot on the Pi. They issued up to eight requests per second each, alternating read and write. After five seconds the administrator used the reserved management socket to revoke the grant. The clients continued for three seconds after the acknowledged return. The bridge used private Redis and the pinned SONiC Platform API on the verified fixture.
+
+| Trial | Administrator return time | Successful writes before return | Denied writes started after return | Successful reads after return | Platform API writes after return |
+|---|---:|---:|---:|---:|---:|
+| 1 | 3.0 ms | 36 | 24 | 18 | 0 |
+| 2 | 4.3 ms | 35 | 24 | 16 | 0 |
+| 3 | 4.5 ms | 34 | 24 | 15 | 0 |
+
+Every trial verified that the committed allowlist was empty and both banks contained their original host defaults after the load. Some ordinary reads hit the shared per-slot rate limit while others continued to succeed. These are Unix bridge observations for one virtual slot under the bounded test schedule.
+
+The authenticated HTTPS case passed in 21 seconds. Administrative return took 137.4 ms while the two clients continued their requests. Before return, 24 writes succeeded. After return, 14 writes were denied, 16 reads succeeded, and the Platform API saw zero further writes. The committed allowlist was empty and both banks held their original defaults.
+
+All three component runs passed 12 unit tests, 58 integration tests, five Go checks and YANG validation without skips. All seven Docker cases passed, including both multiport scenarios and four policy and direct-edit regressions. The nine recovered wire files matched the operator's checksums, and the executable source matched the Pi snapshot. The Docker summary SHA-256 was `f71831bedfc91007abd606e17534f236eda6d680c13cecaf503a1cf7f77df7a4`. The NETCONF and RESTCONF image IDs were `sha256:cb9be72e53b8c9b8df6633462e11373a1924c0a7ec716d46046e4f7c6d119b18` and `sha256:6d16d783311d69e13a1f6eb5d39b548c80f6e486b1c579c301356f20d2783a74`.
+
+### NETCONF recovery during bank restoration
+
+The isolated ARM64 Pi test removed a page delegation through the actual authenticated Netopeer2 and Sysrepo path. A test-only hook terminated the controller after verified restoration of either bank or after Sysrepo committed the removal. Netopeer2 remained available, and the supervisor recovered the same virtual EEPROM fixture after each exit.
+
+| Interruption point | `running` after restart | Bank values after restart | Additional Platform API writes on administrative retry |
+|---|---|---|---:|
+| Bank 0 verified, before bank 1 | Delegation retained and suspended | Bank 0 default, bank 1 retained its modified value | 1, to bank 1 |
+| Bank 1 verified, before commit | Delegation retained and suspended | Both defaults | 0 |
+| Sysrepo DONE, before return publication | Delegation removed | Both defaults | 0, no retry required |
+
+The pre-commit edits returned a NETCONF error. All three cases rejected operator writes to both banks after replacement. The Platform API call counts showed no additional writes at startup. A successful retry or confirmed committed removal left both banks at their defaults and the write list empty. This run exercised policy removal on one virtual slot.
+
+| Pi Docker check | Result | Time |
+|---|---|---:|
+| NETCONF restoration restart, three checkpoints | PASS | 24 s |
+| NETCONF restart | PASS | 7 s |
+| NETCONF direct register edit | PASS | 7 s |
+| RESTCONF restart | PASS | 13 s |
+| RESTCONF direct register edit | PASS | 13 s |
+
+The Pi also passed 12 Python unit tests, 58 Python integration tests, five Go checks and YANG validation without skips. All 18 recovered files matched the Pi checksums, and all 81 executable and fixture inputs matched the verified snapshot. The Docker summary SHA-256 was `b2736346c33ae43fd17a3ae12c1dd3fe6bb36df27ad15e0711cad25da82aa6f2`.
+
+### Grouped NETCONF return during controller restart
+
+One authenticated NETCONF edit removed the page B0h delegations for `Ethernet0` and `Ethernet4` on two distinct virtual EEPROM slots. A test-only hook stopped the controller at three checkpoints. Netopeer2, the supervisor and the private fixture remained available across each controller restart.
+
+| Interruption point | `running` after restart | Values after restart | Additional Platform API writes on administrative retry |
+|---|---|---|---|
+| Both banks of `Ethernet0` restored | Both delegations retained and suspended | `Ethernet0` at defaults, both banks of `Ethernet4` still modified | 2, both banks of `Ethernet4` |
+| Bank 0 of `Ethernet4` restored | Both delegations retained and suspended | Only bank 1 of `Ethernet4` still modified | 1, bank 1 of `Ethernet4` |
+| Sysrepo DONE before return publication | Both delegations removed | All four banks at defaults | 0, no retry required |
+
+The two pre-commit edits returned a NETCONF error and kept both `running` entries. After each restart, all four operator write attempts were denied without a Platform API call. Startup made no additional write and the retry used only the expected two-byte ranges. After retry or confirmed removal, both write allowlists were empty and all four bank values matched the host defaults. The case covers a grouped policy edit and observes operator access. A direct register edit or frontend replacement during the interruption remains untested in this sequence.
+
+| Pi Docker check | Result | Time |
+|---|---|---:|
+| NETCONF two-slot restoration restart | PASS | 28 s |
+| NETCONF single-slot restoration restart | PASS | 23 s |
+| NETCONF grouped multiport policy | PASS | 8 s |
+| RESTCONF per-port multiport policy | PASS | 15 s |
+
+The Pi passed 12 Python unit tests, 58 Python integration tests, five Go checks and YANG validation without skips. All six wire artifacts matched the reported SHA-256 checksums. The verified Docker summary SHA-256 was `e2d87dfafb8da2efdbdc87f8cead12af5e7b7911261729830a1c5b804c22ab50`.
+
+### NETCONF direct register edit during controller restart
+
+The isolated ARM64 Pi test updated `cmis-page/value/value-data` over authenticated NETCONF on the delegated B0h bank 0 of `Ethernet0`, at offset 128 with size 2. The test set a distinct value in bank 1 and checked that the interruption left it in place. The supervisor retained the same private virtual EEPROM across all three stops.
+
+| Interruption point | Bank 0 in `running` after restart | Bank 0 in virtual EEPROM after restart | Platform API calls for the interrupted edit |
+|---|---|---|---:|
+| Write intent recorded before Platform API entry | Prior value | Prior value | 0 |
+| Platform API write and read-back verified, before Sysrepo commit | Prior value | Requested value | 1 |
+| Sysrepo DONE before the slot reopens | Requested value | Requested value | 1 |
+
+Both pre-commit edits returned a NETCONF error. The retained delegation was suspended in all three cases, and both direct edits and RPC writes were denied on both banks. Startup issued no EEPROM writes. An explicit administrative return removed the grant and restored the two host defaults using one write per bank. The saved configuration entries remained readable until explicit deletion. Deletion issued no further write. This case uses NETCONF on one slot with the supervisor and fixture retained.
+
+| Pi Docker check | Result | Time |
+|---|---|---:|
+| NETCONF direct register edit restart | PASS | 28 s |
+| NETCONF direct register edit | PASS | 6 s |
+| NETCONF grouped two-slot restoration restart | PASS | 28 s |
+| RESTCONF direct register edit | PASS | 13 s |
+
+The Pi passed 12 Python unit tests, 58 Python integration tests, five Go checks and YANG validation without skips. All six wire artifacts and the component logs matched their SHA-256 checksums. The verified Docker summary SHA-256 was `62b37ba66dcbbc4f4d2d073b4ca5b087654117a14aa7ea6157019e2db34c3e9c`.
+
+### RESTCONF direct register edit during controller restart
+
+The isolated ARM64 Pi test used an authenticated HTTPS PATCH to update `cmis-page/value/value-data` on the delegated B0h bank 0 of `Ethernet0`, at offset 128 with size 2. The supervisor retained the virtual EEPROM and the same Redis instance across all three controller exits. The test checked the stored CONFIG_DB value through a RESTCONF configuration GET and read back the EEPROM separately through `cmis-read`. The bank 1 value stayed at its prior value until administrative return.
+
+| Interruption point | Bank 0 in CONFIG_DB after restart | Bank 0 in virtual EEPROM after restart | Platform API calls for the interrupted edit |
+|---|---|---|---:|
+| Write intent recorded before Platform API entry | Prior value | Prior value | 0 |
+| Verified read-back before Redis EXEC | Prior value | Requested value | 1 |
+| Successful Redis EXEC before bridge finalization and reply | Requested value | Requested value | 1 |
+
+All three interrupted PATCH requests returned HTTP 502. The committed edit also returned 502 because the bridge exited before sending the reply. Startup made zero EEPROM writes. The retained grant was suspended, and later direct edits and RPC writes were denied on both banks. Administrative return removed the grant and restored each bank with one write. The saved configuration values remained readable until explicit deletion, which made no further EEPROM write.
+
+| Pi Docker check | Result | Time |
+|---|---|---:|
+| RESTCONF direct register edit restart | PASS | 19 s |
+| NETCONF direct register edit restart | PASS | 27 s |
+| RESTCONF direct register edit | PASS | 14 s |
+| RESTCONF controller restart | PASS | 13 s |
+
+The Pi passed 12 Python unit tests, 58 Python integration tests, five Go checks and YANG validation without skips. All six wire artifacts matched the operator's SHA-256 checksums. The verified Docker summary SHA-256 was `f05e63e5c554deebf5afc85bbc2dfff4aad70098b3c1c6ccd1dd1eb57e97d767`.
+
+### Bank restoration failure over NETCONF and RESTCONF
+
+In separate isolated ARM64 Pi containers, an authenticated administrator removed the B0h write grant on `Ethernet0` over NETCONF and RESTCONF. The test first modified both virtual banks, then caused the pinned virtual writer to return `False` once at the selected bank without changing that bank. The two-byte restoration ranges were offset 128 on each bank.
+
+| Failed bank | Virtual EEPROM after the rejected return | Restoration attempts before rejection | Restoration calls on administrative retry |
+|---|---|---|---|
+| Bank 0 | Both modified values retained | Bank 0 | 2, to banks 0 and 1 |
+| Bank 1 | Bank 0 at its default, bank 1 still modified | Banks 0 and 1 | 1, to bank 1 |
+
+NETCONF returned an RPC error and RESTCONF returned HTTP 502. With either protocol, the configured grant remained present and the operator could read both banks. Both operator writes and guarded host probes were denied. The administrator retried deletion, which removed the configured grant and restored the pending ranges. The harness verified both defaults before the guarded host probes succeeded. The table counts the controller's restoration calls separately from the host probes.
+
+| Pi Docker check | Result | Time |
+|---|---|---:|
+| NETCONF restoration failure at both bank positions | PASS | 7 s |
+| RESTCONF restoration failure at both bank positions | PASS | 14 s |
+| xcvrd handover | PASS | 6 s |
+| NETCONF policy commit and abort | PASS | 8 s |
+| RESTCONF policy commit and abort | PASS | 15 s |
+
+The Pi passed 12 Python unit tests, 58 Python integration tests, five Go checks and YANG validation without skips. All seven wire artifacts matched the recorded checksums. The verified Docker summary SHA-256 was `201800699a03364c1a23a3e9ff3e91283fcbfdc12ca2263329aa844e868223c4`.
+
+### Repeated failures and partial writes during bank restoration
+
+Both authenticated protocols passed the expanded restoration check on one virtual slot in separate ARM64 Pi containers. Each protocol reran the two single failures and added four cases: two consecutive no-effect failures at either bank, and a one-byte write followed by `False` at either bank. Each case started with `0103` on bank 0 and `0107` on bank 1. The host default was `0001` on both banks.
+
+| Injection | Bank 0 after the failed return | Bank 1 after the failed return | Successful administrative retry |
+|---|---|---|---|
+| Bank 0 fails twice without writing | `0103` | `0107` | One write per bank |
+| Bank 1 fails twice without writing | `0001` | `0107` | One write to bank 1 |
+| Bank 0 writes its first byte, then fails | `0003` | `0107` | One write per bank |
+| Bank 1 writes its first byte, then fails | `0001` | `0007` | One write to bank 1 |
+
+Each failure returned a NETCONF RPC error or HTTP 502. Both banks denied writes from the operator and the guarded host probe after each rejected return. The configured grant remained present until the successful retry. After the first bank 1 failure had restored bank 0, the second failed attempt and the successful retry each addressed bank 1 alone. Both banks held their defaults before guarded host writes resumed. The partial-write injection changes the first byte of the two-byte range and leaves the second byte intentionally different from the host default.
+
+| Pi Docker check | Result | Time |
+|---|---|---:|
+| Expanded NETCONF restoration failure | PASS | 23 s |
+| Expanded RESTCONF restoration failure | PASS | 31 s |
+| xcvrd handover | PASS | 5 s |
+| NETCONF policy commit and abort | PASS | 8 s |
+| RESTCONF policy commit and abort | PASS | 14 s |
+
+The Pi passed 12 Python unit tests, 58 Python integration tests, five Go checks and YANG validation without skips. All seven wire artifacts matched the recorded checksums. The verified Docker summary SHA-256 was `c1e3e136c397f478f3fffb7e358a78b99c646fb855e616ceea73bc63d20be749`.
+
+### NETCONF frontend loss during a failed return
+
+An authenticated NETCONF return on virtual `Ethernet0` restored B0h bank 0. The virtual writer applied the first byte of bank 1, then returned `False`. At that point the test verified that guarded host writes were blocked on both banks. It stopped the disposable Netopeer2 process before the failed edit could reply. The old client observed transport loss, and the controller and xcvrd processes stayed running.
+
+After reconnecting to the replacement, `running` still contained the suspended delegation. Bank 0 read `0001` and bank 1 read `0007`. Both banks denied operator writes. No Platform API write occurred during frontend replacement or reconnection. An explicit administrative retry issued one restoration call to bank 1, removed the delegation, and left both banks at `0001`. The guarded host probes then succeeded. This combined fault used one virtual slot and retained the same Sysrepo datastore.
+
+The initial run reached every recovery assertion. Its exit status was a failure because client teardown attempted `close-session` on the intentionally disconnected sessions and raised `TransportError`. The corrected harness closes those original sessions separately after confirmed frontend loss and scopes the expected transport exception to that cleanup. The rerun passed.
+
+| Pi Docker check | Result | Time |
+|---|---|---:|
+| NETCONF frontend loss during failed return | PASS | 7 s |
+| NETCONF frontend restart | PASS | 7 s |
+| NETCONF bank restoration failures | PASS | 23 s |
+| NETCONF controller restart | PASS | 7 s |
+
+The corrected Pi snapshot passed 12 Python unit tests, 58 Python integration tests, five Go checks and YANG validation without skips. All six wire artifacts matched the recorded checksums for each run. The verified rerun summary SHA-256 was `d94a19e189caad67a281cc016e72552f0d5cdf3bdd808e852160b1484f6562c6`.
+
+### RESTCONF frontend loss during a failed return
+
+An authenticated HTTPS DELETE attempted to remove the B0h grant on virtual `Ethernet0`. Bank 0 reached its host default, and the virtual writer wrote one byte to bank 1 before returning `False`. The test observed the guarded host write denials, then stopped the disposable HTTPS frontend while the failed return was held before its reply. The client observed a connection loss. The controller, xcvrd and Redis stayed running.
+
+The replacement frontend preserved the Redis row, including the grant, revision and transaction ID. The virtual EEPROM held `0001` on bank 0 and `0007` on bank 1. The bridge observed the replacement peer, denied writes to both banks and made zero Platform API writes during reconnection. The administrator retried the DELETE. It advanced the Redis revision once, recorded a new transaction ID and removed the delegation. Only bank 1 required a restoration call. Both banks held `0001` before the guarded host probes succeeded. This case covered one virtual slot with an unchanged Redis instance and controller.
+
+| Pi Docker check | Result | Time |
+|---|---|---:|
+| RESTCONF frontend loss during failed return | PASS | 21 s |
+| NETCONF frontend loss during failed return | PASS | 7 s |
+| RESTCONF frontend restart | PASS | 21 s |
+| RESTCONF bank restoration failures | PASS | 31 s |
+
+The Pi snapshot passed 12 Python unit tests, 58 Python integration tests, five Go checks and YANG validation without skips. All six wire artifacts matched the recorded SHA-256 checksums. The verified Docker summary SHA-256 was `c52bb51a0415c5b9fd4fdfef8cb15b42e50ebeff02d2f3dd2bce5c48ba311f09`.
+
+### NETCONF grouped grant with a second-slot preparation failure
+
+The isolated ARM64 Pi test submitted one authenticated NETCONF `edit-config` to delegate page B0h for `Ethernet0` and `Ethernet4`. The first slot recorded its prospective owner with the host gate still blocked. The second slot verified its host defaults and reached the point where it would record its prospective owner. A test-only hook failed that record with `IO_FAILURE` while the second gate was still blocked.
+
+The edit returned a NETCONF error. The `running` datastore contained no grant on either port, and all four operator write attempts were denied. No controller Platform API write occurred during the failed addition or the subsequent operator checks. The rollback cleared the first slot's provisional delegation record and restored both host gates. The harness verified that both records were empty and all four bank values were at their defaults before the guarded host write probes succeeded on both slots.
+
+A fresh grouped edit then granted both ports. One operator write to each bank succeeded. A grouped return removed both grants and restored all four defaults. The accepted edit and return used four operator writes and four restoration writes at the expected offsets. The test covers failure while recording the second slot's delegation during addition.
+
+| Pi Docker check | Result | Time |
+|---|---|---:|
+| NETCONF grouped grant preparation failure | PASS | 6 s |
+| NETCONF multiport policy | PASS | 8 s |
+| NETCONF grouped restoration restart | PASS | 27 s |
+| RESTCONF multiport policy | PASS | 15 s |
+
+The Pi snapshot passed 12 Python unit tests, 58 Python integration tests, five Go checks and YANG validation without skips. All six wire artifacts matched the recorded SHA-256 checksums. The verified Docker summary SHA-256 was `c51c8dd3e5379e508d25d19dd71e93c7a51a11e5fb2d25269b9f6327e40e103a`.
+
+### NETCONF grouped grant eligibility and host readiness
+
+One authenticated NETCONF `edit-config` per case requested delegation on two virtual slots. The extra cases injected ineligibility or a host readiness error on `Ethernet4`, or combined a B0h request on `Ethernet0` with a protected CDB 9Fh request on `Ethernet4`. The previous delegation record failure ran again in the same suite.
+
+| Rejected case | Host gate on `Ethernet0` | Host gate on `Ethernet4` |
+|---|---|---|
+| Second-slot ineligibility | Stayed with host | Stayed with host |
+| Second-slot host readiness failure | Closed, then returned to host | Stayed with host |
+| Mixed B0h and CDB 9Fh candidate | Stayed with host | Stayed with host |
+| Second-slot delegation record failure | Closed, then returned to host | Closed, then returned to host |
+
+Each edit returned a NETCONF error. Both grants were absent from `running` and from the fixture records. All four banks held their defaults and rejected operator writes. The controller made zero Platform API writes, and the guarded host probes succeeded on all four banks. A new valid grouped edit granted both ports. Operator writes to the four delegated banks succeeded and a subsequent grouped return restored all four defaults.
+
+| Pi Docker check | Result | Time |
+|---|---|---:|
+| NETCONF grouped grant rejection, four cases | PASS | 10 s |
+| NETCONF multiport policy | PASS | 7 s |
+| NETCONF grouped restoration restart | PASS | 27 s |
+| RESTCONF multiport policy | PASS | 15 s |
+
+The Pi passed 12 Python unit tests, 58 Python integration tests, five Go checks and YANG validation without skips. All six wire artifacts matched the operator's SHA-256 checksums. The verified Docker summary SHA-256 was `7c506cf667313ab06f2097740a2d3fa18a7f1bbd599fd3c8a578c1182e2a767a`.
+
+### RESTCONF return under load across aliases and slots
+
+Three authenticated HTTPS clients used `Ethernet0`, `Ethernet1` and `Ethernet4` on the isolated ARM64 Pi. The first two names shared one virtual slot. The third name used a separate slot. One same-slot name held the B0h grant and the other could read both banks. The separate slot held its own grant throughout the measured period. Each client alternated read and write requests on both banks at fewer than four requests per second. The administrator started return after seven seconds, and traffic continued for four seconds after the acknowledgement.
+
+| Trial | Revoked port | Return time | Former owner writes denied after return | Other alias writes denied after return | Platform API writes to returned slot after return | Platform API writes to still-delegated slot after return |
+|---|---|---:|---:|---:|---:|---:|
+| 1 | `Ethernet0` | 121.3 ms | 5 | 5 | 0 | 5 |
+| 2 | `Ethernet1` | 120.7 ms | 5 | 5 | 0 | 5 |
+| 3 | `Ethernet0` | 122.1 ms | 5 | 5 | 0 | 5 |
+
+Each trial verified successful reads of both banks through all three names after return. Both names for the returned slot read the host defaults, and both write allowlists were empty. `Ethernet4` retained its grant and accepted writes on both banks during the four-second observation window. A separate return then restored its defaults before the next trial. The measured return time covers the authenticated HTTPS operation under this bounded schedule.
+
+| Pi Docker check | Result | Time |
+|---|---|---:|
+| RESTCONF return under load across aliases and slots | PASS | 53 s |
+| RESTCONF single-slot return under load | PASS | 20 s |
+| RESTCONF multiport policy | PASS | 15 s |
+| NETCONF multiport policy | PASS | 8 s |
+
+The Pi passed 12 Python unit tests, 58 Python integration tests, five Go checks and YANG validation without skips. All six wire artifacts matched the recorded SHA-256 checksums. The verified Docker summary SHA-256 was `d27b1ce6bee33c8c4678522ce2ee981704264af93d0300128a87a5254439ef07`.

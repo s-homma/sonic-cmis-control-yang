@@ -14,6 +14,7 @@ export CVL_SCHEMA_PATH=/build/sonic-mgmt-common/build/cvl/schema
 export GLOG_logtostderr=1
 pids=
 rest=
+verifier=
 paused_supervisor=
 cleanup() {
     result=$?
@@ -24,6 +25,7 @@ cleanup() {
         done
     fi
     for pid in $pids; do kill "$pid" 2>/dev/null || true; done
+    if [ -n "$verifier" ]; then kill "$verifier" 2>/dev/null || true; fi
     if [ -n "$rest" ]; then kill "$rest" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
@@ -67,8 +69,12 @@ else
         if [ "${1:-}" = "--https-disconnect" ]; then
             mkdir "$runtime/fault"
             set -- /workspace/tests/integration/https_disconnect.py serve "$runtime/fault"
-        elif [ "${1:-}" = "--policy-parity" ]; then
+        elif [ "${1:-}" = "--policy-parity" ] || [ "${1:-}" = "--multiport-policy" ] || [ "${1:-}" = "--multiport-revoke-under-load" ]; then
             set -- /workspace/tests/integration/policy_parity.py serve-restconf "$runtime/policy-fault"
+        elif [ "${1:-}" = "--register-restart" ]; then
+            set -- /workspace/tests/integration/controller_restart.py serve "$runtime/register-fault" restconf-register-restart
+        elif [ "${1:-}" = "--restore-failure" ] || [ "${1:-}" = "--restore-frontend-failure" ]; then
+            set -- /workspace/tests/integration/restore_failure.py serve "$runtime/restore-fault"
         else
             set -- -m integration.sonic.emulator_server
         fi
@@ -170,6 +176,25 @@ if [ "${1:-}" = "--emulator" ]; then
         test "$(grep -c 'Test policy EXEC rejected by Redis WATCH' "$runtime/bridge.log")" -eq 2
         exit
     fi
+    if [ "${2:-}" = "--multiport-policy" ]; then
+        CMIS_TEST_REST_ADMIN="$administrator" CMIS_TEST_REST_OPERATOR="$operator" \
+            python3 /workspace/tests/integration/policy_parity.py multiport-restconf "$runtime/policy-fault" \
+                "$runtime/bridge.log" "$runtime/cert.pem"
+        test "$(grep -c 'Test policy EXEC rejected by Redis WATCH' "$runtime/bridge.log")" -eq 2
+        exit
+    fi
+    if [ "${2:-}" = "--revoke-under-load" ]; then
+        CMIS_TEST_REST_ADMIN="$administrator" CMIS_TEST_REST_OPERATOR="$operator" \
+            python3 /workspace/tests/integration/policy_parity.py load-restconf "$runtime/cert.pem" "$runtime/bridge.log"
+        exit
+    fi
+    if [ "${2:-}" = "--multiport-revoke-under-load" ]; then
+        test "${CMIS_TEST_MULTI_PORT:-}" = 1
+        CMIS_TEST_REST_ADMIN="$administrator" CMIS_TEST_REST_OPERATOR="$operator" \
+            python3 /workspace/tests/integration/multiport_return_under_load.py restconf \
+                "$runtime/bridge.log" "$runtime/cert.pem"
+        exit
+    fi
     if [ "${2:-}" = "--guard-audit" ]; then
         CMIS_TEST_REST_ADMIN="$administrator" CMIS_TEST_REST_OPERATOR="$operator" \
             python3 /workspace/tests/integration/policy_parity.py guard-restconf "$runtime/bridge.log" \
@@ -179,6 +204,42 @@ if [ "${1:-}" = "--emulator" ]; then
     if [ "${2:-}" = "--register-data" ]; then
         CMIS_TEST_REST_ADMIN="$administrator" CMIS_TEST_REST_OPERATOR="$operator" \
             python3 /workspace/tests/integration/policy_parity.py register-restconf "$runtime/cert.pem"
+        exit
+    fi
+    if [ "${2:-}" = "--register-restart" ]; then
+        CMIS_TEST_REST_ADMIN="$administrator" CMIS_TEST_REST_OPERATOR="$operator" \
+            python3 /workspace/tests/integration/controller_restart.py verify "$runtime/register-fault" \
+                restconf-register-restart "$runtime/bridge.log" "$runtime/cert.pem"
+        exit
+    fi
+    if [ "${2:-}" = "--restore-failure" ]; then
+        CMIS_TEST_REST_ADMIN="$administrator" CMIS_TEST_REST_OPERATOR="$operator" \
+            python3 /workspace/tests/integration/restore_failure.py verify "$runtime/restore-fault" \
+                restconf "$runtime/bridge.log" "$runtime/cert.pem"
+        exit
+    fi
+    if [ "${2:-}" = "--restore-frontend-failure" ]; then
+        CMIS_TEST_REST_ADMIN="$administrator" CMIS_TEST_REST_OPERATOR="$operator" \
+            python3 /workspace/tests/integration/restore_failure.py verify-restconf-frontend \
+                "$runtime/restore-fault" "$runtime/bridge.log" "$runtime/cert.pem" &
+        verifier=$!
+        for attempt in $(seq 1 200); do
+            test -f "$runtime/restore-fault.paused" && break
+            kill -0 "$verifier" || break
+            sleep .05
+        done
+        test -f "$runtime/restore-fault.paused"
+        previous_rest=$rest
+        kill -KILL "$rest"
+        wait "$rest" || true
+        rest=
+        touch "$runtime/restore-fault.resume"
+        start_rest
+        test "$rest" -ne "$previous_rest"
+        wait_rest -f -u "$administrator"
+        touch "$runtime/restore-fault.restarted"
+        wait "$verifier"
+        verifier=
         exit
     fi
     write_input() {

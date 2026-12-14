@@ -15,6 +15,46 @@ from xml.etree import ElementTree as ET
 from examples.netconf_demo import CONTROL, IF, NC, RPC, check, config, element
 
 
+def stop_frontend(path, signum=signal.SIGTERM):
+    old_pid = int(path.read_text())
+    if old_pid < 2:
+        raise ValueError("Unexpected Netopeer2 PID")
+    previous = os.pidfd_open(old_pid)
+    try:
+        executable = Path(os.readlink(f"/proc/{old_pid}/exe"))
+        if executable.name != "netopeer2-server":
+            raise RuntimeError("The test PID file does not name Netopeer2")
+        signal.pidfd_send_signal(previous, signum)
+        waiter = poll()
+        waiter.register(previous)
+        if not waiter.poll(10_000):
+            raise RuntimeError("Previous Netopeer2 process did not stop")
+    finally:
+        os.close(previous)
+    return old_pid
+
+
+def start_frontend(stack, path):
+    with path.with_name("netopeer-restarted.log").open("wb") as log:
+        server = subprocess.Popen(["netopeer2-server", "-d", "-v", "2"], stdout=log, stderr=log)
+
+    def stop_server():
+        if server.poll() is None:
+            server.terminate()
+            try:
+                server.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait(timeout=2)
+
+    stack.callback(stop_server)
+    replacement = path.with_suffix(".new")
+    replacement.write_text(f"{server.pid}\n")
+    replacement.chmod(0o600)
+    replacement.replace(path)
+    return server
+
+
 def main():
     from ncclient import manager
     from ncclient.operations import RPCError
@@ -54,38 +94,8 @@ def main():
         return session
 
     def restart_frontend(stack, path):
-        old_pid = int(path.read_text())
-        if old_pid < 2:
-            raise ValueError("Unexpected Netopeer2 PID")
-        previous = os.pidfd_open(old_pid)
-        try:
-            executable = Path(os.readlink(f"/proc/{old_pid}/exe"))
-            if executable.name != "netopeer2-server":
-                raise RuntimeError("The test PID file does not name Netopeer2")
-            signal.pidfd_send_signal(previous, signal.SIGTERM)
-            waiter = poll()
-            waiter.register(previous)
-            if not waiter.poll(10_000):
-                raise RuntimeError("Previous Netopeer2 process did not stop")
-        finally:
-            os.close(previous)
-        with path.with_name("netopeer-restarted.log").open("wb") as log:
-            server = subprocess.Popen(["netopeer2-server", "-d", "-v", "2"], stdout=log, stderr=log)
-
-        def stop_server():
-            if server.poll() is None:
-                server.terminate()
-                try:
-                    server.wait(timeout=4)
-                except subprocess.TimeoutExpired:
-                    server.kill()
-                    server.wait(timeout=2)
-
-        stack.callback(stop_server)
-        replacement = path.with_suffix(".new")
-        replacement.write_text(f"{server.pid}\n")
-        replacement.chmod(0o600)
-        replacement.replace(path)
+        stop_frontend(path)
+        server = start_frontend(stack, path)
         deadline = monotonic() + 15
         while monotonic() < deadline and server.poll() is None:
             try:
